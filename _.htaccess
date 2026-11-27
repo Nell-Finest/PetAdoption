@@ -1,0 +1,6 @@
+# Block script execution inside the uploads folder
+php_flag engine off
+RemoveHandler .php .phtml .php3
+<FilesMatch "\.(php|phtml|php3|phar)$">
+    Require all denied
+</FilesMatch>

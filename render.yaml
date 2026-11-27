@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: happy-tails-test-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api.php?action=pets
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: happy-tails-test-db
+          property: connectionString
+      - key: DB_SSLMODE
+        value: require
+      - key: PORT
+        value: "10000"
+      - key: ADOPTION_DOCUMENT_DIR
+        value: /tmp/pet-adoption-private-documents
+
+databases:
+  - name: happy-tails-test-db
+    databaseName: pet_adoption
+    user: pet_adoption
+    plan: free
+    region: singapore
+    ipAllowList: []

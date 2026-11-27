@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+node_modules
+vendor
+mobile
+dist
+build
+uploads/pets/*
+!uploads/pets/.htaccess
+_.htaccess

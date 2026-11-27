@@ -1,0 +1,8 @@
+{
+    "name": "happy-tails/pet-adoption-system",
+    "description": "Pet adoption and rehoming management system",
+    "require": {
+        "php": ">=8.1",
+        "phpmailer/phpmailer": "^6.9"
+    }
+}
