@@ -47,6 +47,7 @@ PetAdoption/
    psql -U postgres -d pet_adoption -f C:\xampp\htdocs\PetAdoption\migration_unified_user_accounts.sql
    psql -U postgres -d pet_adoption -f C:\xampp\htdocs\PetAdoption\migration_pet_rehoming_responses.sql
    psql -U postgres -d pet_adoption -f C:\xampp\htdocs\PetAdoption\migration_email_verification.sql
+   psql -U postgres -d pet_adoption -f C:\xampp\htdocs\PetAdoption\migration_password_reset.sql
    psql -U postgres -d pet_adoption -f C:\xampp\htdocs\PetAdoption\migration_analytics_indexes.sql
    psql -U postgres -d pet_adoption -f C:\xampp\htdocs\PetAdoption\migration_multi_branch_management.sql
    psql -U postgres -d pet_adoption -f C:\xampp\htdocs\PetAdoption\migration_investigator_role.sql
@@ -105,6 +106,7 @@ To try it, put the project in a private Git repository that you control, then cr
 - Adoption applications require a valid ID and accept JPG, PNG, or PDF documents up to 2 MB each. Documents are stored outside the public web root by default; set `ADOPTION_DOCUMENT_DIR` to another private, writable directory if needed. Access is through the authenticated application-details view.
 - The application migration is for existing installations; apply it before using the extended application API. New installations should use the current `schema.sql`.
 - Registration requires a full name, email, contact number, matching password confirmation, and acceptance of the Terms and Conditions. New accounts remain inactive until a 6-digit email code is verified; codes expire after five minutes, are hashed in the database, and can be resent after 60 seconds. Existing accounts are preserved as verified by `migration_email_verification.sql`. Profile email changes require verification of the new address before the account is updated.
+- Password recovery uses a generic response that does not disclose whether an email is registered, hashed one-time codes, five-minute expiry, resend and attempt limits, and a short-lived single-use reset token. Reset passwords require at least eight characters with uppercase and lowercase letters, a number, and a special character. Successful resets increment the account auth version to revoke existing sessions and send a password-change notification. Apply `migration_password_reset.sql` to existing databases before deploying the updated API; new databases include the recovery table in `schema.sql`.
 - If an earlier version of the email-verification migration was already applied, back up the database and rerun the updated migration to add the verification purpose and recipient-email fields.
 - The default application workflow reserves an available pet when its first application is submitted. A rejection releases the pet; approval marks it adopted, records adoption history, and closes any other open applications.
 - Administrators can open **Analytics** from the navigation or admin dashboard. The report view supports date ranges, pet and application status filters, reviewer filters, paginated tables, and CSV, XLSX, and PDF exports. Exports omit owner contact details and cap each export at 20,000 rows.

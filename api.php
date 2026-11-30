@@ -1511,13 +1511,20 @@ function issue_email_verification(
     return $code;
 }
 
-function send_email_verification(string $email, string $name, string $code, string $purpose = 'registration'): bool {
+function send_smtp_email(
+    string $email,
+    string $name,
+    string $subject,
+    string $htmlBody,
+    string $textBody,
+    string $context
+): bool {
     global $config, $requestId;
     $settings = $config['mail'];
     if ($settings['host'] === '' || !filter_var($settings['from_address'], FILTER_VALIDATE_EMAIL) ||
         !in_array($settings['encryption'], ['tls','ssl','none'], true) ||
         (($settings['username'] === '') !== ($settings['password'] === ''))) {
-        error_log(sprintf('[%s] Verification email delivery is not configured.', $requestId));
+        error_log(sprintf('[%s] %s email delivery is not configured.', $requestId, $context));
         return false;
     }
 
@@ -1542,34 +1549,64 @@ function send_email_verification(string $email, string $name, string $code, stri
         $mailer->CharSet = \PHPMailer\PHPMailer\PHPMailer::CHARSET_UTF8;
         $mailer->setFrom($settings['from_address'], $settings['from_name']);
         $mailer->addAddress($email, $name);
-        $isEmailChange = $purpose === 'email_change';
-        $mailer->Subject = $isEmailChange
-            ? 'Verify Your New Pet Adoption System Email'
-            : 'Verify Your Pet Adoption System Account';
+        $mailer->Subject = $subject;
         $mailer->isHTML(true);
-
-        $recipientName = $name;
-        $verificationCode = $code;
-        $verificationPurpose = $purpose;
-        ob_start();
-        require __DIR__ . '/email_templates/verification.php';
-        $mailer->Body = (string)ob_get_clean();
-        $mailer->AltBody = $isEmailChange
-            ? "Hello $name.\n\nYour code to verify your new Happy Tails email address is $code. "
-                . "It expires in 5 minutes. Never share this code with anyone."
-            : "Welcome to Happy Tails, $name.\n\nYour email verification code is $code. "
-                . "It expires in 5 minutes. Never share this code with anyone.";
+        $mailer->Body = $htmlBody;
+        $mailer->AltBody = $textBody;
         $mailer->send();
         return true;
     } catch (\PHPMailer\PHPMailer\Exception $e) {
-        if (ob_get_level() > 0) ob_end_clean();
         error_log(sprintf(
-            '[%s] Verification email delivery failed: %s',
+            '[%s] %s email delivery failed: %s',
             $requestId,
+            $context,
             $e->getMessage()
         ));
         return false;
     }
+}
+
+function send_email_verification(string $email, string $name, string $code, string $purpose = 'registration'): bool {
+    $isEmailChange = $purpose === 'email_change';
+    $recipientName = $name;
+    $verificationCode = $code;
+    $verificationPurpose = $purpose;
+    ob_start();
+    require __DIR__ . '/email_templates/verification.php';
+    $htmlBody = (string)ob_get_clean();
+    $textBody = $isEmailChange
+        ? "Hello $name.\n\nYour code to verify your new Happy Tails email address is $code. "
+            . "It expires in 5 minutes. Never share this code with anyone."
+        : "Welcome to Happy Tails, $name.\n\nYour email verification code is $code. "
+            . "It expires in 5 minutes. Never share this code with anyone.";
+    return send_smtp_email(
+        $email,
+        $name,
+        $isEmailChange ? 'Verify Your New Pet Adoption System Email' : 'Verify Your Pet Adoption System Account',
+        $htmlBody,
+        $textBody,
+        'Verification'
+    );
+}
+
+function send_password_reset_email(string $email, string $name, ?string $code = null): bool {
+    $recipientName = $name;
+    $recoveryCode = $code;
+    $emailType = $code === null ? 'password_changed' : 'recovery_code';
+    ob_start();
+    require __DIR__ . '/email_templates/password_reset.php';
+    $htmlBody = (string)ob_get_clean();
+    $textBody = $code === null
+        ? "Hello $name.\n\nYour Happy Tails account password was changed. If you did not make this change, contact the shelter immediately."
+        : "Hello $name.\n\nYour Happy Tails password reset code is $code. It expires in 5 minutes. If you did not request this reset, you can ignore this message.";
+    return send_smtp_email(
+        $email,
+        $name,
+        $code === null ? 'Your Happy Tails Password Was Changed' : 'Reset Your Happy Tails Password',
+        $htmlBody,
+        $textBody,
+        'Password recovery'
+    );
 }
 
 if ($method !== 'GET' && !in_array($action, ['register', 'login'], true)) require_csrf();
@@ -1657,8 +1694,210 @@ switch ($action) {
         session_regenerate_id(true);
         $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
         $_SESSION['user'] = json_user($user);
+        $_SESSION['auth_version'] = (int)$user['auth_version'];
         log_activity((int)$user['id'], 'LOGIN', $email);
         respond(['user' => $_SESSION['user'], 'csrf_token' => $_SESSION['csrf_token']]);
+
+    case 'password-reset-request':
+        require_method('POST');
+        $email = strtolower(clean((string)($data['email'] ?? '')));
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 150) {
+            respond(['error' => 'Enter a valid email address.'], 422);
+        }
+
+        $pdo = db();
+        $emailHash = hash('sha256', $email);
+        $ipHash = verification_ip_hash();
+        $genericResponse = [
+            'message' => 'If an account exists for this email, a verification code has been sent.',
+            'resend_after_seconds' => 60,
+        ];
+        $pdo->exec("DELETE FROM password_reset_tokens WHERE created_at < NOW() - INTERVAL '30 days'");
+
+        $ipLimit = $pdo->prepare(
+            "SELECT COUNT(*) FROM password_reset_tokens
+             WHERE request_ip_hash=? AND created_at >= NOW() - INTERVAL '15 minutes'"
+        );
+        $ipLimit->execute([$ipHash]);
+        $emailLimit = $pdo->prepare(
+            "SELECT COUNT(*) FROM password_reset_tokens
+             WHERE request_email_hash=? AND created_at >= NOW() - INTERVAL '1 day'"
+        );
+        $emailLimit->execute([$emailHash]);
+        if ((int)$ipLimit->fetchColumn() >= 10 || (int)$emailLimit->fetchColumn() >= 5) {
+            respond($genericResponse);
+        }
+
+        $pdo->beginTransaction();
+        $userStmt = $pdo->prepare(
+            'SELECT id,full_name,email FROM users WHERE lower(email)=? AND is_verified=TRUE ORDER BY id LIMIT 1 FOR UPDATE'
+        );
+        $userStmt->execute([$email]);
+        $user = $userStmt->fetch();
+
+        $cooldownStmt = $pdo->prepare(
+            "SELECT 1 FROM password_reset_tokens
+             WHERE request_email_hash=? AND consumed_at IS NULL AND invalidated_at IS NULL
+               AND resend_available_at > NOW()
+             ORDER BY id DESC LIMIT 1 FOR UPDATE"
+        );
+        $cooldownStmt->execute([$emailHash]);
+        if ($cooldownStmt->fetchColumn()) {
+            $pdo->commit();
+            respond($genericResponse);
+        }
+
+        $code = $user ? (string)random_int(100000, 999999) : null;
+        if ($user) {
+            $pdo->prepare(
+                'UPDATE password_reset_tokens SET invalidated_at=NOW()
+                 WHERE user_id=? AND consumed_at IS NULL AND invalidated_at IS NULL'
+            )->execute([$user['id']]);
+        } else {
+            $pdo->prepare(
+                'UPDATE password_reset_tokens SET invalidated_at=NOW()
+                 WHERE request_email_hash=? AND consumed_at IS NULL AND invalidated_at IS NULL'
+            )->execute([$emailHash]);
+        }
+        $insert = $pdo->prepare(
+            "INSERT INTO password_reset_tokens
+                (user_id,request_email_hash,verification_code_hash,expires_at,resend_available_at,request_ip_hash)
+             VALUES (?,?,?,NOW() + INTERVAL '5 minutes',NOW() + INTERVAL '60 seconds',?) RETURNING id"
+        );
+        $insert->execute([
+            $user ? (int)$user['id'] : null,
+            $emailHash,
+            $code === null ? null : password_hash($code, PASSWORD_DEFAULT),
+            $ipHash,
+        ]);
+        $resetId = (int)$insert->fetchColumn();
+        $pdo->commit();
+
+        if ($user && !send_password_reset_email($email, $user['full_name'], $code)) {
+            $pdo->prepare('UPDATE password_reset_tokens SET invalidated_at=NOW() WHERE id=?')
+                ->execute([$resetId]);
+        }
+        respond($genericResponse);
+
+    case 'password-reset-verify':
+        require_method('POST');
+        $email = strtolower(clean((string)($data['email'] ?? '')));
+        $code = trim((string)($data['code'] ?? ''));
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL) || !preg_match('/^\d{6}$/', $code)) {
+            respond(['error' => 'Invalid or expired verification code.'], 422);
+        }
+
+        $pdo = db();
+        $pdo->beginTransaction();
+        $verificationStmt = $pdo->prepare(
+            "SELECT * FROM password_reset_tokens
+             WHERE request_email_hash=? AND user_id IS NOT NULL AND verification_code_hash IS NOT NULL
+               AND verified_at IS NULL AND consumed_at IS NULL AND invalidated_at IS NULL
+             ORDER BY id DESC LIMIT 1 FOR UPDATE"
+        );
+        $verificationStmt->execute([hash('sha256', $email)]);
+        $verification = $verificationStmt->fetch();
+        if (!$verification) {
+            $pdo->rollBack();
+            respond(['error' => 'Invalid or expired verification code.'], 422);
+        }
+        if ((int)$verification['attempts'] >= 5) {
+            $pdo->prepare('UPDATE password_reset_tokens SET invalidated_at=NOW() WHERE id=?')
+                ->execute([$verification['id']]);
+            $pdo->commit();
+            respond(['error' => 'Too many incorrect attempts. Request a new code.'], 429);
+        }
+        $expiryStmt = $pdo->prepare(
+            'SELECT CASE WHEN expires_at <= NOW() THEN 1 ELSE 0 END FROM password_reset_tokens WHERE id=?'
+        );
+        $expiryStmt->execute([$verification['id']]);
+        if ((int)$expiryStmt->fetchColumn() === 1) {
+            $pdo->prepare('UPDATE password_reset_tokens SET invalidated_at=NOW() WHERE id=?')
+                ->execute([$verification['id']]);
+            $pdo->commit();
+            respond(['error' => 'Invalid or expired verification code.'], 422);
+        }
+        if (!password_verify($code, $verification['verification_code_hash'])) {
+            $attempts = (int)$verification['attempts'] + 1;
+            $pdo->prepare(
+                'UPDATE password_reset_tokens
+                 SET attempts=?,invalidated_at=CASE WHEN ? >= 5 THEN NOW() ELSE invalidated_at END
+                 WHERE id=?'
+            )->execute([$attempts, $attempts, $verification['id']]);
+            $pdo->commit();
+            respond(
+                ['error' => $attempts >= 5
+                    ? 'Too many incorrect attempts. Request a new code.'
+                    : 'Invalid or expired verification code.'],
+                $attempts >= 5 ? 429 : 422
+            );
+        }
+
+        $resetToken = bin2hex(random_bytes(32));
+        $pdo->prepare(
+            "UPDATE password_reset_tokens
+             SET verified_at=NOW(),reset_token_hash=?,expires_at=NOW() + INTERVAL '10 minutes'
+             WHERE id=?"
+        )->execute([hash('sha256', $resetToken), $verification['id']]);
+        $pdo->commit();
+        respond(['message' => 'Verification code accepted.', 'reset_token' => $resetToken]);
+
+    case 'password-reset-complete':
+        require_method('POST');
+        $email = strtolower(clean((string)($data['email'] ?? '')));
+        $resetToken = (string)($data['reset_token'] ?? '');
+        $newPassword = (string)($data['new_password'] ?? '');
+        $confirmPassword = (string)($data['confirm_password'] ?? '');
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL) || !preg_match('/^[a-f0-9]{64}$/', $resetToken)) {
+            respond(['error' => 'The password reset session is invalid or expired.'], 422);
+        }
+        if ($newPassword === '' || $confirmPassword === '') {
+            respond(['error' => 'Enter and confirm your new password.'], 422);
+        }
+        if (!hash_equals($newPassword, $confirmPassword)) {
+            respond(['error' => 'Passwords do not match.'], 422);
+        }
+        if (strlen($newPassword) < 8 || strlen($newPassword) > 200 ||
+            !preg_match('/[a-z]/', $newPassword) || !preg_match('/[A-Z]/', $newPassword) ||
+            !preg_match('/\d/', $newPassword) || !preg_match('/[^a-zA-Z0-9]/', $newPassword)) {
+            respond(['error' => 'Password must be at least 8 characters and include uppercase, lowercase, a number, and a special character.'], 422);
+        }
+
+        $pdo = db();
+        $pdo->beginTransaction();
+        $resetStmt = $pdo->prepare(
+            "SELECT pr.id,pr.user_id,u.password_hash,u.full_name,u.email
+             FROM password_reset_tokens pr
+             JOIN users u ON u.id=pr.user_id
+             WHERE pr.request_email_hash=? AND pr.reset_token_hash=?
+               AND pr.verified_at IS NOT NULL AND pr.consumed_at IS NULL
+               AND pr.invalidated_at IS NULL AND pr.expires_at > NOW()
+             FOR UPDATE OF pr,u"
+        );
+        $resetStmt->execute([hash('sha256', $email), hash('sha256', $resetToken)]);
+        $reset = $resetStmt->fetch();
+        if (!$reset) {
+            $pdo->rollBack();
+            respond(['error' => 'The password reset session is invalid or expired.'], 422);
+        }
+        if (password_verify($newPassword, $reset['password_hash'])) {
+            $pdo->rollBack();
+            respond(['error' => 'Choose a password different from your current password.'], 422);
+        }
+
+        $pdo->prepare('UPDATE users SET password_hash=?,auth_version=auth_version+1 WHERE id=?')
+            ->execute([password_hash($newPassword, PASSWORD_DEFAULT), $reset['user_id']]);
+        $pdo->prepare(
+            "UPDATE password_reset_tokens
+             SET consumed_at=CASE WHEN id=? THEN NOW() ELSE consumed_at END,
+                 invalidated_at=CASE WHEN id<>? THEN NOW() ELSE invalidated_at END
+             WHERE user_id=? AND consumed_at IS NULL AND invalidated_at IS NULL"
+        )->execute([$reset['id'], $reset['id'], $reset['user_id']]);
+        log_activity((int)$reset['user_id'], 'PASSWORD_RESET');
+        $pdo->commit();
+
+        send_password_reset_email($reset['email'], $reset['full_name']);
+        respond(['message' => 'Your password has been reset successfully.']);
 
     case 'email-change-request':
         require_method('POST');

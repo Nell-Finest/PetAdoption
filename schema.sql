@@ -48,6 +48,7 @@ CREATE TABLE users (
     branch_id     INTEGER REFERENCES branches(id) ON DELETE SET NULL,
     is_active     BOOLEAN NOT NULL DEFAULT TRUE,
     is_verified   BOOLEAN NOT NULL DEFAULT FALSE,
+    auth_version  INTEGER NOT NULL DEFAULT 0,
     email_verified_at TIMESTAMP,
     created_at    TIMESTAMP NOT NULL DEFAULT NOW(),
     CONSTRAINT users_terms_acceptance_check
@@ -86,6 +87,33 @@ CREATE INDEX idx_email_verifications_created_at ON email_verifications(created_a
 CREATE UNIQUE INDEX uq_email_verifications_active_user
     ON email_verifications(user_id)
     WHERE verified_at IS NULL AND invalidated_at IS NULL;
+
+CREATE TABLE password_reset_tokens (
+    id                       BIGSERIAL PRIMARY KEY,
+    user_id                  INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    request_email_hash       CHAR(64) NOT NULL,
+    verification_code_hash   VARCHAR(255),
+    reset_token_hash         CHAR(64),
+    expires_at               TIMESTAMP NOT NULL,
+    resend_available_at      TIMESTAMP NOT NULL,
+    attempts                 SMALLINT NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 5),
+    verified_at              TIMESTAMP,
+    consumed_at              TIMESTAMP,
+    invalidated_at           TIMESTAMP,
+    request_ip_hash          CHAR(64) NOT NULL,
+    created_at               TIMESTAMP NOT NULL DEFAULT NOW(),
+    CHECK ((user_id IS NULL) = (verification_code_hash IS NULL)),
+    CHECK (reset_token_hash IS NULL OR verified_at IS NOT NULL)
+);
+CREATE INDEX idx_password_reset_user_created
+    ON password_reset_tokens(user_id, created_at DESC);
+CREATE INDEX idx_password_reset_ip_created
+    ON password_reset_tokens(request_ip_hash, created_at DESC);
+CREATE INDEX idx_password_reset_email_created
+    ON password_reset_tokens(request_email_hash, created_at DESC);
+CREATE UNIQUE INDEX uq_password_reset_active_user
+    ON password_reset_tokens(user_id)
+    WHERE user_id IS NOT NULL AND consumed_at IS NULL AND invalidated_at IS NULL;
 
 CREATE TABLE pets (
     id           SERIAL PRIMARY KEY,

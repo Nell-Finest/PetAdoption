@@ -98,12 +98,14 @@ function bool_value($value): bool {
 function current_user(): ?array {
     $user = $_SESSION['user'] ?? null;
     if (!is_array($user) || empty($user['id'])) return null;
-    $stmt = db()->prepare('SELECT role,branch_id,is_active,is_verified FROM users WHERE id=?');
+    $stmt = db()->prepare('SELECT role,branch_id,is_active,is_verified,auth_version FROM users WHERE id=?');
     $stmt->execute([(int)$user['id']]);
     $account = $stmt->fetch();
     if (!$account ||
         !bool_value($account['is_active']) ||
-        !bool_value($account['is_verified'])) {
+        !bool_value($account['is_verified']) ||
+        (int)($_SESSION['auth_version'] ?? 0) !== (int)$account['auth_version']) {
+        unset($_SESSION['user'], $_SESSION['auth_version']);
         return null;
     }
     $_SESSION['user']['role'] = $account['role'];

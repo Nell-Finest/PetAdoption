@@ -348,6 +348,9 @@ function App() {
   const [verificationCooldownUntil, setVerificationCooldownUntil] = useState(
     () => Number(window.localStorage.getItem(verificationCooldownKey)) || 0,
   );
+  const [passwordResetEmail, setPasswordResetEmail] = useState('');
+  const [passwordResetToken, setPasswordResetToken] = useState('');
+  const [passwordResetCooldownUntil, setPasswordResetCooldownUntil] = useState(0);
   const [page, setPage] = useState(
     () => initialDirections ? 'branch-directions' : window.localStorage.getItem(pendingVerificationEmailKey) ? 'verify-email' : 'home',
   );
@@ -869,6 +872,62 @@ function App() {
     }
   }
 
+  async function requestPasswordReset(email) {
+    setBusy(true);
+    try {
+      const normalizedEmail = email.trim().toLowerCase();
+      const result = await api('password-reset-request', {
+        method: 'POST',
+        data: { email: normalizedEmail },
+      });
+      setPasswordResetEmail(normalizedEmail);
+      setPasswordResetToken('');
+      setPasswordResetCooldownUntil(Date.now() + (result.resend_after_seconds || 60) * 1000);
+      setPage('forgot-password-code');
+      return true;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verifyPasswordResetCode(code) {
+    setBusy(true);
+    try {
+      const result = await api('password-reset-verify', {
+        method: 'POST',
+        data: { email: passwordResetEmail, code },
+      });
+      setPasswordResetToken(result.reset_token);
+      setPage('forgot-password-new');
+      return true;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function completePasswordReset(newPassword, confirmPassword) {
+    setBusy(true);
+    try {
+      const result = await api('password-reset-complete', {
+        method: 'POST',
+        data: {
+          email: passwordResetEmail,
+          reset_token: passwordResetToken,
+          new_password: newPassword,
+          confirm_password: confirmPassword,
+        },
+      });
+      setPasswordResetEmail('');
+      setPasswordResetToken('');
+      setPasswordResetCooldownUntil(0);
+      setPage('login');
+      notify(result.message);
+      return true;
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function returnToRegistration() {
     window.localStorage.removeItem(pendingVerificationEmailKey);
     window.localStorage.removeItem(verificationCooldownKey);
@@ -1282,8 +1341,19 @@ function App() {
           <>
             {page === 'home' && <Home pets={pets} onBrowse={() => setPage('pets')} onSelect={openPet} />}
             {page === 'pets' && <PetListing pets={pets} branches={branches} filters={filters} onFiltersChange={updatePetFilters} pagination={petPagination} loading={petsLoading} onPageChange={setPetPage} onSelect={openPet} />}
-            {['login', 'register'].includes(page) && <AuthPage mode={page} busy={busy} onSubmit={submitAuth} onSwitch={setPage} onVerifyEmail={startVerificationForEmail} />}
+            {['login', 'register'].includes(page) && <AuthPage mode={page} busy={busy} onSubmit={submitAuth} onSwitch={setPage} onVerifyEmail={startVerificationForEmail} onForgotPassword={() => setPage('forgot-password')} />}
             {page === 'verify-email' && <EmailVerificationPage email={pendingVerificationEmail} purpose={verificationPurpose} busy={busy} cooldownUntil={verificationCooldownUntil} onVerify={verifyEmail} onResend={() => resendVerification()} onBack={returnToVerificationSource} />}
+            {['forgot-password','forgot-password-code','forgot-password-new'].includes(page) && <PasswordRecoveryPage
+              stage={page}
+              email={passwordResetEmail}
+              busy={busy}
+              cooldownUntil={passwordResetCooldownUntil}
+              onRequest={requestPasswordReset}
+              onVerify={verifyPasswordResetCode}
+              onReset={completePasswordReset}
+              onBack={() => setPage('login')}
+              onBackToRequest={() => setPage('forgot-password')}
+            />}
             {page === 'dashboard' && user && <Dashboard user={user} stats={stats} applications={applications} history={history} ownerPets={ownerPets} onReview={reviewApplication} onView={viewApplication} onNavigate={setPage} onEditPet={setOwnerPetModal} onRespondPet={(pet) => setOwnerPetModal({ ...pet, responseMode: true })} onSelectPet={async (id) => { const pet = pets.find((item) => Number(item.id) === Number(id)) || { id }; openPet(pet); }} />}
             {page === 'applications' && user && <ApplicationsPage applications={applications} role={user.role} filters={applicationFilters} onFiltersChange={setApplicationFilters} onView={viewApplication} onDownloadPdf={downloadApplicationDocument} pdfBusy={pdfBusy} />}
             {page === 'notifications' && user && <NotificationsPage notifications={notifications} onOpen={openNotification} onMarkRead={markNotificationRead} onMarkAllRead={markAllNotificationsRead} />}
@@ -1656,7 +1726,7 @@ function AdoptionApplicationWizard({ pet, user, branches, onApply, submitting })
   );
 }
 
-function AuthPage({ mode, busy, onSubmit, onSwitch, onVerifyEmail }) {
+function AuthPage({ mode, busy, onSubmit, onSwitch, onVerifyEmail, onForgotPassword }) {
   const register = mode === 'register';
   const emailInput = useRef(null);
   const [verificationError, setVerificationError] = useState('');
@@ -1697,6 +1767,7 @@ function AuthPage({ mode, busy, onSubmit, onSwitch, onVerifyEmail }) {
             <ValidatedField label="Address (optional)"><input className="form-control mb-3" name="address" autoComplete="street-address" placeholder="Your city or address" /></ValidatedField>
           </>}
           <ValidatedField label="Password"><input className="form-control mb-4" name="password" type="password" minLength="8" required autoComplete={register ? 'new-password' : 'current-password'} placeholder={register ? 'At least 8 characters' : 'Your password'} /></ValidatedField>
+          {!register && <button className="btn btn-link d-block ms-auto mb-3 p-0" type="button" onClick={onForgotPassword}>Forgot Password?</button>}
           {register && <>
             <ValidatedField label="Confirm password"><input className="form-control mb-4" name="confirm_password" type="password" minLength="8" required autoComplete="new-password" placeholder="Re-enter your password" /></ValidatedField>
             <details className="auth-terms-details">
@@ -1718,6 +1789,237 @@ function AuthPage({ mode, busy, onSubmit, onSwitch, onVerifyEmail }) {
       </div>
     </section>
   );
+}
+
+function maskEmail(email) {
+  const [local = '', domain = ''] = email.split('@');
+  const [host = '', ...suffix] = domain.split('.');
+  return `${local.slice(0, 1)}${'*'.repeat(Math.max(3, local.length - 1))}@${host.slice(0, 1)}${'*'.repeat(Math.max(2, host.length - 1))}${suffix.length ? `.${suffix.join('.')}` : ''}`;
+}
+
+function PasswordRecoveryPage({
+  stage,
+  email,
+  busy,
+  cooldownUntil,
+  onRequest,
+  onVerify,
+  onReset,
+  onBack,
+  onBackToRequest,
+}) {
+  const [emailValue, setEmailValue] = useState(email);
+  const [emailError, setEmailError] = useState('');
+  const [code, setCode] = useState('');
+  const [codeError, setCodeError] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [passwordError, setPasswordError] = useState('');
+  const [confirmError, setConfirmError] = useState('');
+  const [passwordVisible, setPasswordVisible] = useState(false);
+  const [confirmVisible, setConfirmVisible] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  const remaining = Math.max(0, Math.ceil((cooldownUntil - now) / 1000));
+
+  useEffect(() => {
+    if (stage !== 'forgot-password-code') return undefined;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [stage]);
+
+  async function submitEmail(event) {
+    event.preventDefault();
+    const normalizedEmail = emailValue.trim().toLowerCase();
+    if (!normalizedEmail) {
+      setEmailError('Please enter your email address.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setEmailError('Please enter a valid email address.');
+      return;
+    }
+    setEmailError('');
+    try {
+      await onRequest(normalizedEmail);
+      setEmailValue(normalizedEmail);
+      setCode('');
+      setCodeError('');
+    } catch (error) {
+      setEmailError(getSubmitError(error).message);
+    }
+  }
+
+  async function submitCode(event) {
+    event.preventDefault();
+    if (!/^\d{6}$/.test(code)) {
+      setCodeError('Enter the 6-digit verification code.');
+      return;
+    }
+    setCodeError('');
+    try {
+      await onVerify(code);
+    } catch (error) {
+      setCodeError(getSubmitError(error).message);
+    }
+  }
+
+  async function submitNewPassword(event) {
+    event.preventDefault();
+    let valid = true;
+    if (!password) {
+      setPasswordError('Please enter a new password.');
+      valid = false;
+    } else if (password.length < 8 || password.length > 200 ||
+      !/[a-z]/.test(password) || !/[A-Z]/.test(password) ||
+      !/\d/.test(password) || !/[^a-zA-Z0-9]/.test(password)) {
+      setPasswordError('Use at least 8 characters with uppercase and lowercase letters, a number, and a special character.');
+      valid = false;
+    }
+    if (!confirmPassword) {
+      setConfirmError('Please confirm your new password.');
+      valid = false;
+    } else if (password !== confirmPassword) {
+      setConfirmError('Passwords do not match.');
+      valid = false;
+    }
+    if (!valid) return;
+
+    setPasswordError('');
+    setConfirmError('');
+    try {
+      await onReset(password, confirmPassword);
+    } catch (error) {
+      const message = getSubmitError(error).message;
+      if (/passwords do not match/i.test(message)) setConfirmError(message);
+      else setPasswordError(message);
+    }
+  }
+
+  if (stage === 'forgot-password-code') {
+    return <section className="container page-section verification-section">
+      <div className="verification-card">
+        <div className="verification-icon"><i className="bi bi-shield-lock" aria-hidden="true" /></div>
+        <span className="eyebrow">ACCOUNT RECOVERY</span>
+        <h1>Check your email</h1>
+        <p className="text-muted">If an account exists for this address, a reset code has been sent.</p>
+        <p className="verification-email">{maskEmail(email)}</p>
+        <form noValidate onSubmit={submitCode}>
+          <label className="form-label d-block text-start" htmlFor="password-reset-code">6-digit verification code</label>
+          <input
+            id="password-reset-code"
+            className={`form-control text-center${codeError ? ' is-invalid' : ''}`}
+            type="text"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength="6"
+            value={code}
+            aria-invalid={codeError ? 'true' : undefined}
+            aria-describedby={codeError ? 'password-reset-code-error' : undefined}
+            onChange={(event) => {
+              setCode(event.target.value.replace(/\D/g, '').slice(0, 6));
+              setCodeError('');
+            }}
+          />
+          {codeError && <div className="invalid-feedback d-block text-start" id="password-reset-code-error" role="alert">{codeError}</div>}
+          <button className="btn btn-green btn-lg rounded-pill w-100 mt-3" type="submit" disabled={busy || code.length !== 6}>
+            {busy ? 'Please wait…' : 'Verify code'}
+          </button>
+        </form>
+        <div className="verification-resend">
+          <button className="btn btn-outline-green rounded-pill px-4" type="button" disabled={busy || remaining > 0} onClick={submitEmail}>
+            {busy ? 'Sending…' : 'Resend code'}
+          </button>
+          <span>{remaining > 0 ? `You can request another code in ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}.` : 'You can request another code now.'}</span>
+        </div>
+        <button className="btn btn-link mt-3" type="button" onClick={onBackToRequest}>Use a different email</button>
+      </div>
+    </section>;
+  }
+
+  return <section className="auth-section container">
+    <div className="auth-art">
+      <img src="https://images.unsplash.com/photo-1516734212186-a967f81ad0d7?auto=format&fit=crop&w=1000&q=85" alt="A dog enjoying a walk" />
+      <div className="auth-art-copy"><span className="eyebrow">A HOME FOR EVERY HEART</span><h2>Love has four paws.</h2><p>There’s a wonderful friend waiting to meet you.</p></div>
+    </div>
+    <div className="auth-form-wrap">
+      <span className="eyebrow">ACCOUNT RECOVERY</span>
+      <h1>{stage === 'forgot-password-new' ? 'Create a new password' : 'Forgot your password?'}</h1>
+      <p className="text-muted mb-4">{stage === 'forgot-password-new'
+        ? 'Choose a strong password you have not used for this account.'
+        : 'Enter your email and we’ll send a verification code if an account exists.'}</p>
+      {stage === 'forgot-password' ? <form noValidate onSubmit={submitEmail}>
+        <label className="form-label" htmlFor="recovery-email">Email address</label>
+        <input
+          id="recovery-email"
+          className={`form-control mb-2${emailError ? ' is-invalid' : ''}`}
+          name="email"
+          type="email"
+          autoComplete="email"
+          required
+          maxLength="150"
+          value={emailValue}
+          aria-invalid={emailError ? 'true' : undefined}
+          aria-describedby={emailError ? 'recovery-email-error' : undefined}
+          onChange={(event) => {
+            setEmailValue(event.target.value);
+            setEmailError('');
+          }}
+        />
+        {emailError && <div className="invalid-feedback d-block mb-3" id="recovery-email-error" role="alert">{emailError}</div>}
+        <button className="btn btn-green btn-lg rounded-pill w-100 mt-3" type="submit" disabled={busy}>
+          {busy ? 'Please wait…' : 'Send verification code'}
+        </button>
+        <button className="btn btn-link d-block mx-auto mt-3" type="button" onClick={onBack}>Return to sign in</button>
+      </form> : <form noValidate onSubmit={submitNewPassword}>
+        <label className="form-label" htmlFor="new-password">New password</label>
+        <span className="password-control mb-2">
+          <input
+            id="new-password"
+            className={`form-control${passwordError ? ' is-invalid' : ''}`}
+            type={passwordVisible ? 'text' : 'password'}
+            autoComplete="new-password"
+            maxLength="200"
+            value={password}
+            aria-invalid={passwordError ? 'true' : undefined}
+            aria-describedby={passwordError ? 'new-password-error' : undefined}
+            onChange={(event) => {
+              setPassword(event.target.value);
+              setPasswordError('');
+              if (confirmPassword) setConfirmError('');
+            }}
+          />
+          <button type="button" className="password-toggle" aria-label={passwordVisible ? 'Hide password' : 'Show password'} aria-pressed={passwordVisible} onClick={() => setPasswordVisible((visible) => !visible)}>
+            <i className={`bi ${passwordVisible ? 'bi-eye-slash' : 'bi-eye'}`} aria-hidden="true" />
+          </button>
+        </span>
+        {passwordError && <div className="invalid-feedback d-block mb-3" id="new-password-error" role="alert">{passwordError}</div>}
+        <label className="form-label mt-3" htmlFor="confirm-new-password">Confirm new password</label>
+        <span className="password-control mb-2">
+          <input
+            id="confirm-new-password"
+            className={`form-control${confirmError ? ' is-invalid' : ''}`}
+            type={confirmVisible ? 'text' : 'password'}
+            autoComplete="new-password"
+            maxLength="200"
+            value={confirmPassword}
+            aria-invalid={confirmError ? 'true' : undefined}
+            aria-describedby={confirmError ? 'confirm-new-password-error' : undefined}
+            onChange={(event) => {
+              setConfirmPassword(event.target.value);
+              setConfirmError('');
+            }}
+          />
+          <button type="button" className="password-toggle" aria-label={confirmVisible ? 'Hide password' : 'Show password'} aria-pressed={confirmVisible} onClick={() => setConfirmVisible((visible) => !visible)}>
+            <i className={`bi ${confirmVisible ? 'bi-eye-slash' : 'bi-eye'}`} aria-hidden="true" />
+          </button>
+        </span>
+        {confirmError && <div className="invalid-feedback d-block mb-3" id="confirm-new-password-error" role="alert">{confirmError}</div>}
+        <button className="btn btn-green btn-lg rounded-pill w-100 mt-3" type="submit" disabled={busy}>
+          {busy ? 'Saving password…' : 'Reset password'}
+        </button>
+      </form>}
+    </div>
+  </section>;
 }
 
 function EmailVerificationPage({ email, purpose, busy, cooldownUntil, onVerify, onResend, onBack }) {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import net from 'node:net';
 import { after, before, test } from 'node:test';
 
@@ -8,10 +8,37 @@ const port = 8765;
 const projectDir = 'C:\\xampp\\htdocs\\PetAdoption';
 const php = process.env.PHP_BINARY || 'C:\\xampp\\php\\php.exe';
 const apiUrl = `http://${host}:${port}/api.php`;
+const recoveryApiUrl = `http://[::1]:${port + 1}/api.php`;
 let server;
+let recoveryServer;
 let smtpServer;
 let smtpPort;
 const smtpMessages = [];
+
+function updateLatestPasswordReset(email, updates) {
+  const statements = {
+    expire: "UPDATE password_reset_tokens SET expires_at=NOW() - INTERVAL '1 second'",
+    cooldown: "UPDATE password_reset_tokens SET resend_available_at=NOW() - INTERVAL '1 second'",
+  };
+  const statement = statements[updates];
+  assert.ok(statement, 'password reset test update must be supported');
+  const script = `
+    $settings = require 'config.php';
+    $db = $settings['db'];
+    $pdo = new PDO(
+      "pgsql:host={$db['host']};port={$db['port']};dbname={$db['name']};sslmode={$db['sslmode']}",
+      $db['user'],
+      $db['pass']
+    );
+    $query = $pdo->prepare("${statement} WHERE id = (
+      SELECT id FROM password_reset_tokens
+      WHERE request_email_hash=? ORDER BY id DESC LIMIT 1
+    )");
+    $query->execute([hash('sha256', strtolower($argv[1]))]);
+    if ($query->rowCount() !== 1) exit(1);
+  `;
+  execFileSync(php, ['-r', script, '--', email], { cwd: projectDir, stdio: 'pipe' });
+}
 
 function createSmtpSink() {
   return net.createServer((socket) => {
@@ -76,8 +103,8 @@ function updateCookie(session, response) {
   if (setCookie) session.cookie = setCookie.split(';', 1)[0];
 }
 
-async function request(session, action, { method = 'GET', data, params, form } = {}) {
-  const url = new URL(apiUrl);
+async function request(session, action, { method = 'GET', data, params, form, baseUrl = apiUrl } = {}) {
+  const url = new URL(baseUrl);
   url.searchParams.set('action', action);
   for (const [key, value] of Object.entries(params || {})) {
     if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
@@ -102,6 +129,10 @@ async function request(session, action, { method = 'GET', data, params, form } =
     ? await response.json()
     : await response.arrayBuffer();
   return { status: response.status, result };
+}
+
+function recoveryRequest(session, action, options = {}) {
+  return request(session, action, { ...options, baseUrl: recoveryApiUrl });
 }
 
 function applicationForm(petId, overrides = {}) {
@@ -189,10 +220,10 @@ function ownerPetResponseForm(name, response, includeFiles = true) {
   return form;
 }
 
-async function waitForServer() {
+async function waitForServer(url = apiUrl) {
   for (let attempt = 0; attempt < 40; attempt++) {
     try {
-      const response = await fetch(`${apiUrl}?action=me`);
+      const response = await fetch(`${url}?action=me`);
       if (response.ok) return;
     } catch {}
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -221,11 +252,27 @@ before(async () => {
       MAIL_FROM_NAME: 'Happy Tails Integration Test',
     },
   });
+  recoveryServer = spawn(php, ['-S', `[::1]:${port + 1}`, '-t', projectDir], {
+    cwd: projectDir,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      MAIL_HOST: host,
+      MAIL_PORT: String(smtpPort),
+      MAIL_USERNAME: '',
+      MAIL_PASSWORD: '',
+      MAIL_ENCRYPTION: 'none',
+      MAIL_FROM_ADDRESS: 'no-reply@example.test',
+      MAIL_FROM_NAME: 'Happy Tails Integration Test',
+    },
+  });
   await waitForServer();
+  await waitForServer(recoveryApiUrl);
 });
 
 after(async () => {
   if (server && !server.killed) server.kill();
+  if (recoveryServer && !recoveryServer.killed) recoveryServer.kill();
   if (smtpServer?.listening) await new Promise((resolve) => smtpServer.close(resolve));
 });
 
@@ -393,7 +440,166 @@ test('public and authentication integration flows', async () => {
   });
   assert.equal(wrongPassword.status, 422);
 
-  globalThis.integration = { publicSession, email: newEmail, password: 'Integration@456' };
+  const invalidRecoveryEmail = await recoveryRequest(publicSession, 'password-reset-request', {
+    method: 'POST',
+    data: { email: 'not-an-email' },
+  });
+  assert.equal(invalidRecoveryEmail.status, 422);
+  const unknownRecovery = await recoveryRequest(publicSession, 'password-reset-request', {
+    method: 'POST',
+    data: { email: `unknown-${unique}@example.test` },
+  });
+  assert.equal(unknownRecovery.status, 200);
+  const recoveryRequestResult = await recoveryRequest(publicSession, 'password-reset-request', {
+    method: 'POST',
+    data: { email: newEmail },
+  });
+  assert.equal(recoveryRequestResult.status, 200);
+  assert.equal(recoveryRequestResult.result.message, unknownRecovery.result.message);
+  const expiredCode = verificationCodeFromLatestEmail();
+  updateLatestPasswordReset(newEmail, 'expire');
+  const expiredRecoveryCode = await recoveryRequest(publicSession, 'password-reset-verify', {
+    method: 'POST',
+    data: { email: newEmail, code: expiredCode },
+  });
+  assert.equal(expiredRecoveryCode.status, 422);
+  const retryRecoveryRequest = await recoveryRequest(publicSession, 'password-reset-request', {
+    method: 'POST',
+    data: { email: newEmail },
+  });
+  assert.equal(retryRecoveryRequest.status, 200);
+  const recoveryEmailCount = smtpMessages.length;
+  const earlyRecoveryResend = await recoveryRequest(publicSession, 'password-reset-request', {
+    method: 'POST',
+    data: { email: newEmail },
+  });
+  assert.equal(earlyRecoveryResend.status, 200);
+  assert.equal(smtpMessages.length, recoveryEmailCount);
+  const invalidatedByResendCode = verificationCodeFromLatestEmail();
+  updateLatestPasswordReset(newEmail, 'cooldown');
+  const resentRecovery = await recoveryRequest(publicSession, 'password-reset-request', {
+    method: 'POST',
+    data: { email: newEmail },
+  });
+  assert.equal(resentRecovery.status, 200);
+  assert.equal(smtpMessages.length, recoveryEmailCount + 1);
+  const resetCode = verificationCodeFromLatestEmail();
+  const invalidatedRecoveryCode = await recoveryRequest(publicSession, 'password-reset-verify', {
+    method: 'POST',
+    data: { email: newEmail, code: invalidatedByResendCode },
+  });
+  assert.equal(invalidatedRecoveryCode.status, 422);
+
+  const incorrectRecoveryCode = await recoveryRequest(publicSession, 'password-reset-verify', {
+    method: 'POST',
+    data: { email: newEmail, code: resetCode === '000000' ? '111111' : '000000' },
+  });
+  assert.equal(incorrectRecoveryCode.status, 422);
+  const verifiedRecoveryCode = await recoveryRequest(publicSession, 'password-reset-verify', {
+    method: 'POST',
+    data: { email: newEmail, code: resetCode },
+  });
+  assert.equal(verifiedRecoveryCode.status, 200);
+  assert.match(verifiedRecoveryCode.result.reset_token, /^[a-f0-9]{64}$/);
+  const reusedRecoveryCode = await recoveryRequest(publicSession, 'password-reset-verify', {
+    method: 'POST',
+    data: { email: newEmail, code: resetCode },
+  });
+  assert.equal(reusedRecoveryCode.status, 422);
+
+  const weakResetPassword = await recoveryRequest(publicSession, 'password-reset-complete', {
+    method: 'POST',
+    data: {
+      email: newEmail,
+      reset_token: verifiedRecoveryCode.result.reset_token,
+      new_password: 'weak',
+      confirm_password: 'weak',
+    },
+  });
+  assert.equal(weakResetPassword.status, 422);
+  const mismatchedResetPassword = await recoveryRequest(publicSession, 'password-reset-complete', {
+    method: 'POST',
+    data: {
+      email: newEmail,
+      reset_token: verifiedRecoveryCode.result.reset_token,
+      new_password: 'Integration@789',
+      confirm_password: 'Integration@987',
+    },
+  });
+  assert.equal(mismatchedResetPassword.status, 422);
+  const reusedPassword = await recoveryRequest(publicSession, 'password-reset-complete', {
+    method: 'POST',
+    data: {
+      email: newEmail,
+      reset_token: verifiedRecoveryCode.result.reset_token,
+      new_password: 'Integration@456',
+      confirm_password: 'Integration@456',
+    },
+  });
+  assert.equal(reusedPassword.status, 422);
+
+  const concurrentSession = createSession();
+  const concurrentCsrf = await request(concurrentSession, 'me');
+  concurrentSession.csrf = concurrentCsrf.result.csrf_token;
+  const concurrentLogin = await request(concurrentSession, 'login', {
+    method: 'POST',
+    data: { email: newEmail, password: 'Integration@456' },
+  });
+  assert.equal(concurrentLogin.status, 200);
+  concurrentSession.csrf = concurrentLogin.result.csrf_token;
+
+  const messagesBeforePasswordChange = smtpMessages.length;
+  const completedReset = await recoveryRequest(publicSession, 'password-reset-complete', {
+    method: 'POST',
+    data: {
+      email: newEmail,
+      reset_token: verifiedRecoveryCode.result.reset_token,
+      new_password: 'Integration@789',
+      confirm_password: 'Integration@789',
+    },
+  });
+  assert.equal(completedReset.status, 200);
+  assert.equal(smtpMessages.length, messagesBeforePasswordChange + 1);
+  const reusedResetToken = await recoveryRequest(publicSession, 'password-reset-complete', {
+    method: 'POST',
+    data: {
+      email: newEmail,
+      reset_token: verifiedRecoveryCode.result.reset_token,
+      new_password: 'Another@123',
+      confirm_password: 'Another@123',
+    },
+  });
+  assert.equal(reusedResetToken.status, 422);
+  const oldPasswordLogin = await request(publicSession, 'login', {
+    method: 'POST',
+    data: { email: newEmail, password: 'Integration@456' },
+  });
+  assert.equal(oldPasswordLogin.status, 401);
+  const recoveredLogin = await request(publicSession, 'login', {
+    method: 'POST',
+    data: { email: newEmail, password: 'Integration@789' },
+  });
+  assert.equal(recoveredLogin.status, 200);
+  publicSession.csrf = recoveredLogin.result.csrf_token;
+  const revokedSession = await request(concurrentSession, 'me');
+  assert.equal(revokedSession.result.user, null);
+
+  const attemptLimitRequest = await recoveryRequest(publicSession, 'password-reset-request', {
+    method: 'POST',
+    data: { email: newEmail },
+  });
+  assert.equal(attemptLimitRequest.status, 200);
+  const limitedCode = verificationCodeFromLatestEmail();
+  let finalWrongAttempt;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    finalWrongAttempt = await recoveryRequest(publicSession, 'password-reset-verify', {
+      method: 'POST',
+      data: { email: newEmail, code: limitedCode === '000000' ? '111111' : '000000' },
+    });
+  }
+  assert.equal(finalWrongAttempt.status, 429);
+
+  globalThis.integration = { publicSession, email: newEmail, password: 'Integration@789' };
 });
 
 test('staff pet, health, filtering, and authorization flows', async () => {
