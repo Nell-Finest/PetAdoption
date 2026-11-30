@@ -91,12 +91,25 @@ function clean(?string $v): string {
     return trim(strip_tags((string)$v));
 }
 
+function bool_value($value): bool {
+    return in_array($value, [true, 1, '1', 't', 'true', 'yes', 'on'], true);
+}
+
 function current_user(): ?array {
     $user = $_SESSION['user'] ?? null;
-    if (is_array($user) && array_key_exists('is_verified', $user) && !$user['is_verified']) {
+    if (!is_array($user) || empty($user['id'])) return null;
+    $stmt = db()->prepare('SELECT role,branch_id,is_active,is_verified FROM users WHERE id=?');
+    $stmt->execute([(int)$user['id']]);
+    $account = $stmt->fetch();
+    if (!$account ||
+        !bool_value($account['is_active']) ||
+        !bool_value($account['is_verified'])) {
         return null;
     }
-    return $user;
+    $_SESSION['user']['role'] = $account['role'];
+    $_SESSION['user']['branch_id'] = isset($account['branch_id']) ? (int)$account['branch_id'] : null;
+    $_SESSION['user']['is_verified'] = true;
+    return $_SESSION['user'];
 }
 
 function require_login(): array {
@@ -107,15 +120,55 @@ function require_login(): array {
 
 function require_role(string ...$roles): array {
     $u = require_login();
-    if (!in_array($u['role'], $roles, true)) {
+    $branchStaff = in_array($u['role'], ['branch_admin', 'investigator'], true) &&
+        in_array('staff', $roles, true);
+    if (!$branchStaff && !in_array($u['role'], $roles, true)) {
         respond(['error' => 'You do not have permission to do this.'], 403);
     }
     return $u;
 }
 
+function is_staff_user(array $user): bool {
+    return in_array($user['role'] ?? '', ['staff', 'investigator', 'branch_admin', 'admin'], true);
+}
+
+function assert_branch_access(array $user, ?int $branchId): void {
+    if (($user['role'] ?? '') === 'admin') return;
+    if (!in_array($user['role'] ?? '', ['staff', 'investigator', 'branch_admin'], true) ||
+        empty($user['branch_id']) || $branchId === null ||
+        (int)$user['branch_id'] !== $branchId) {
+        respond(['error' => 'This record is not available in your assigned branch.'], 404);
+    }
+    $stmt = db()->prepare(
+        'SELECT b.is_active,u.branch_id,u.role,u.is_active AS user_active
+         FROM branches b CROSS JOIN users u WHERE b.id=? AND u.id=?'
+    );
+    $stmt->execute([$branchId, (int)$user['id']]);
+    $access = $stmt->fetch();
+    if (!$access ||
+        (int)$access['branch_id'] !== $branchId ||
+        !in_array($access['role'], ['staff', 'investigator', 'branch_admin'], true) ||
+        !bool_value($access['user_active'])) {
+        respond(['error' => 'This record is not available in your assigned branch.'], 404);
+    }
+    if (!bool_value($access['is_active'])) {
+        respond(['error' => 'Your assigned branch is inactive. Contact a system administrator.'], 403);
+    }
+}
+
+function branch_scope_sql(array $user, string $column): array {
+    if (($user['role'] ?? '') === 'admin') return ['', []];
+    if (!in_array($user['role'] ?? '', ['staff', 'investigator', 'branch_admin'], true) || empty($user['branch_id'])) {
+        respond(['error' => 'Your account is not assigned to a branch.'], 403);
+    }
+    assert_branch_access($user, (int)$user['branch_id']);
+    return ["$column = ?", [(int)$user['branch_id']]];
+}
+
 function log_activity(?int $userId, string $action, string $details = ''): void {
-    $st = db()->prepare('INSERT INTO activity_logs (user_id, action, details) VALUES (?,?,?)');
-    $st->execute([$userId, $action, mb_substr($details, 0, 1000)]);
+    $branchId = $_SESSION['user']['branch_id'] ?? null;
+    $st = db()->prepare('INSERT INTO activity_logs (user_id, branch_id, action, details) VALUES (?,?,?,?)');
+    $st->execute([$userId, $branchId ? (int)$branchId : null, $action, mb_substr($details, 0, 1000)]);
 }
 
 // Keep internal exception details in server logs; return a safe reference to the client.

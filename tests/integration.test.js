@@ -231,6 +231,9 @@ test('public and authentication integration flows', async () => {
   const pets = await request(publicSession, 'pets');
   assert.equal(pets.status, 200);
   assert.ok(Array.isArray(pets.result.pets));
+  const paginatedPets = await request(publicSession, 'pets', { params: { page: 1, per_page: 8 } });
+  assert.equal(paginatedPets.status, 200);
+  assert.ok(Array.isArray(paginatedPets.result.pets));
 
   const me = await request(publicSession, 'me');
   assert.equal(me.status, 200);
@@ -417,6 +420,8 @@ test('staff pet, health, filtering, and authorization flows', async () => {
   form.set('description', 'Integration test profile');
   form.set('health_info', 'Healthy');
   form.set('status', 'Available');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=', 'base64');
+  form.set('photo', new Blob([png], { type: 'image/png' }), 'integration-pet.png');
 
   const created = await request(staff, 'pets', { method: 'POST', form });
   assert.equal(created.status, 201);
@@ -702,6 +707,42 @@ test('admin account and activity flows', async () => {
     data: { role: 'adopter', is_active: true },
   });
   assert.equal(reactivated.status, 200);
+
+  const invalidBranch = await request(admin, 'branches', {
+    method: 'POST',
+    data: { name: 'Invalid Branch', address: 'Test address', phone: '+60 12345678', email: 'not-an-email' },
+  });
+  assert.equal(invalidBranch.status, 422);
+
+  const activeBranches = await request(admin, 'branches');
+  assert.ok(activeBranches.result.branches.length > 0);
+  const investigatorBranchId = activeBranches.result.branches[0].id;
+  const assignedInvestigator = await request(admin, 'users', {
+    method: 'PUT',
+    params: { id: adopter.id },
+    data: { role: 'investigator', branch_id: investigatorBranchId, is_active: true },
+  });
+  assert.equal(assignedInvestigator.status, 200);
+
+  const investigator = createSession();
+  const investigatorLogin = await request(investigator, 'login', {
+    method: 'POST',
+    data: { email: globalThis.integration.email, password: globalThis.integration.password },
+  });
+  assert.equal(investigatorLogin.status, 200);
+  assert.equal(investigatorLogin.result.user.role, 'investigator');
+  investigator.csrf = investigatorLogin.result.csrf_token;
+  assert.equal((await request(investigator, 'stats')).status, 200);
+  assert.equal((await request(investigator, 'pets', { params: { all: 1 } })).status, 200);
+  assert.equal((await request(investigator, 'users')).status, 403);
+  assert.equal((await request(investigator, 'analytics')).status, 403);
+
+  const restoredAdopter = await request(admin, 'users', {
+    method: 'PUT',
+    params: { id: adopter.id },
+    data: { role: 'adopter', branch_id: null, is_active: true },
+  });
+  assert.equal(restoredAdopter.status, 200);
 });
 
 test('pet-owner submission review and adoption inquiry workflow', async () => {

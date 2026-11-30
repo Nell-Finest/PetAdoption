@@ -8,18 +8,24 @@ $accounts = [
     ['System Admin',  'admin@petadopt.test', 'Admin@12345', 'admin'],
     ['Shelter Staff', 'staff@petadopt.test', 'Staff@12345', 'staff'],
 ];
+$mainBranchId = db()->query("SELECT id FROM branches WHERE name='Main Branch'")->fetchColumn();
+if ($mainBranchId === false) {
+    throw new RuntimeException('The Main Branch is missing. Run the current schema or multi-branch migration first.');
+}
 $st = db()->prepare(
-    'INSERT INTO users (full_name,email,password_hash,role,is_active,is_verified,email_verified_at)
-     VALUES (?,?,?, ?,TRUE,TRUE,NOW())
+    'INSERT INTO users (full_name,email,password_hash,role,branch_id,is_active,is_verified,email_verified_at)
+     VALUES (?,?,?,?,?,TRUE,TRUE,NOW())
      ON CONFLICT (email) DO NOTHING');
 foreach ($accounts as [$n,$e,$p,$r]) {
-    $st->execute([$n, $e, password_hash($p, PASSWORD_DEFAULT), $r]);
+    $branchId = $r === 'staff' ? (int)$mainBranchId : null;
+    $st->execute([$n, $e, password_hash($p, PASSWORD_DEFAULT), $r, $branchId]);
     echo "Seeded $r: $e\n";
 }
 
 $staffStmt = db()->prepare("SELECT id FROM users WHERE email = 'staff@petadopt.test'");
 $staffStmt->execute();
 $staffId = (int)$staffStmt->fetchColumn();
+db()->prepare('UPDATE users SET branch_id=? WHERE id=?')->execute([(int)$mainBranchId, $staffId]);
 if ((int)db()->query('SELECT COUNT(*) FROM pets')->fetchColumn() === 0) {
     $pets = [
         ['Milo','Dog','Mixed breed',10,'Male','Medium','Golden','A cheerful young pup who loves walks and meeting new friends.','Healthy and up to date on routine care.','https://images.unsplash.com/photo-1552053831-71594a27632d?auto=format&fit=crop&w=900&q=85'],

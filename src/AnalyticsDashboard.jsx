@@ -338,7 +338,7 @@ function AnalyticsDashboard({ analytics, filters, onApplyFilters, loading, onNav
               <option value="">All application statuses</option>{['Pending','Under Review','For Interview','Approved','Rejected','Completed'].map((status) => <option key={status}>{status}</option>)}
             </select>
           </label>
-          <label className="analytics-filter-field"><span>Administrator / staff</span>
+          <label className="analytics-filter-field"><span>Administrator / staff / investigator</span>
             <select className="form-select" value={draft.admin_id} onChange={(event) => setDraft({ ...draft, admin_id: event.target.value })}>
               <option value="">All reviewers</option>{(analytics?.reviewers || []).map((reviewer) => <option key={reviewer.id} value={reviewer.id}>{reviewer.full_name} ({reviewer.role})</option>)}
             </select>
@@ -493,7 +493,7 @@ function OperationsSection({ analytics }) {
     <div className="col-md-6"><MetricCard label="Applications pending over 48 hours" value={analytics.pending_tasks.overdue_applications} icon="bi-clock-history" /></div>
     <div className="col-12"><article className="analytics-card"><h3>Admin and staff activity</h3><div className="table-responsive"><table className="table table-sm align-middle mb-0"><thead><tr><th>Staff member</th><th>Role</th><th>Activity log entries</th><th>Pet reviews</th><th>Approved</th><th>Rejected</th><th>Information requests</th><th>Application reviews</th></tr></thead><tbody>
       {analytics.admin_performance.map((person) => <tr key={person.id}><td>{person.full_name}</td><td>{person.role}</td><td>{formatNumber(person.actions)}</td><td>{formatNumber(person.pet_reviews)}</td><td>{formatNumber(person.pets_approved)}</td><td>{formatNumber(person.pets_rejected)}</td><td>{formatNumber(person.information_requests)}</td><td>{formatNumber(person.application_reviews)}</td></tr>)}
-      {!analytics.admin_performance.length && <tr><td colSpan="8">No administrator or staff activity in this range.</td></tr>}
+      {!analytics.admin_performance.length && <tr><td colSpan="8">No administrator, staff, or investigator activity in this range.</td></tr>}
     </tbody></table></div></article></div>
     <div className="col-12"><article className="analytics-card"><h3>Recent recorded actions and review decisions</h3><div className="table-responsive"><table className="table table-sm align-middle mb-0"><thead><tr><th>Date</th><th>Actor</th><th>Action</th><th>Record</th><th>Status change</th></tr></thead><tbody>
       {analytics.admin_activity.map((event, index) => <tr key={`${event.record_type}-${event.record_id}-${event.created_at}-${index}`}>

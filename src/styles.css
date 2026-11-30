@@ -101,6 +101,11 @@ button { cursor: pointer; }
 .input-icon { position: relative; }
 .input-icon > i { position: absolute; z-index: 2; top: 13px; left: 13px; color: #8b988d; }
 .input-icon input { padding-left: 38px; }
+.password-control { position: relative; display: block; }
+.password-control > .form-control { padding-right: 48px; }
+.password-toggle { position: absolute; top: 50%; right: 7px; display: grid; width: 34px; height: 34px; place-items: center; padding: 0; border: 0; border-radius: 7px; background: transparent; color: #718075; transform: translateY(-50%); }
+.password-toggle:hover, .password-toggle:focus-visible { background: #edf2eb; color: var(--green-dark); }
+.password-toggle:focus-visible { outline: 2px solid #91ae98; outline-offset: 1px; }
 .detail-section { min-height: 72vh; padding-top: 40px; padding-bottom: 75px; }
 .back-link { border: 0; background: none; color: #607464; font-size: 13px; font-weight: 600; }
 .detail-photo { position: relative; height: min(62vw, 540px); min-height: 350px; overflow: hidden; border-radius: 24px; background: #efeee8; }
@@ -282,6 +287,13 @@ button { cursor: pointer; }
 .monthly-counts span { white-space: nowrap; }
 .form-card { padding: 26px; border: 1px solid #e1e5dc; border-radius: 16px; background: var(--surface); }
 .form-card h2 { margin: 0 0 20px; font-family: 'Playfair Display', Georgia, serif; font-size: 22px; }
+.branch-card { height: 100%; padding: 22px; border: 1px solid #e1e5dc; border-radius: 16px; background: var(--surface); }
+.branch-card h2 { margin: 5px 0 12px; font-family: 'Playfair Display', Georgia, serif; font-size: 23px; }
+.branch-card p { margin: 7px 0; color: #647168; font-size: 12px; overflow-wrap: anywhere; }
+.branch-metrics > div { display: grid; gap: 2px; padding: 10px 12px; border-radius: 10px; background: #f0f3ed; }
+.branch-metrics strong { color: var(--green); font-size: 20px; }
+.branch-metrics span { color: #6b796e; font-size: 10px; }
+.pet-form-preview { display: block; width: 100%; max-height: 220px; border: 1px solid #e1e5dc; border-radius: 12px; object-fit: contain; background: #f2f2ec; }
 .role-card { display: flex; align-items: center; gap: 12px; padding: 17px; border-radius: 13px; background: #f4f7f1; color: var(--green); }
 .role-card > i { font-size: 22px; }
 .role-card span { display: grid; gap: 2px; }

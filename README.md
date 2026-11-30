@@ -1,6 +1,6 @@
 # Happy Tails Pet Adoption System
 
-A React and Bootstrap frontend backed by a PHP JSON API and PostgreSQL. Every standard user account can browse and apply for pets as well as submit pets for rehoming, upload photos, track admin review, edit submissions, and view adoption inquiries. Shelter staff can manage approved pet profiles, applications, and health records. Administrators can review and approve rehoming submissions, manage accounts, review system activity, and view platform-wide analytics.
+A React and Bootstrap frontend backed by a PHP JSON API and PostgreSQL. Every standard user account can browse and apply for pets as well as submit pets for rehoming, upload photos, track admin review, edit submissions, and view adoption inquiries. Branch-assigned staff and investigators can manage pet profiles, applications, and health records within their branch. Administrators can review and approve rehoming submissions, manage accounts, review system activity, and view platform-wide analytics.
 
 ## Project layout
 
@@ -11,6 +11,8 @@ PetAdoption/
 ├── bootstrap.php           # PostgreSQL, session, CORS, and request helpers
 ├── config.php              # Database and frontend connection settings
 ├── schema.sql              # PostgreSQL tables, keys, constraints, and indexes
+├── migration_multi_branch_management.sql # Additive branch migration for existing databases
+├── migration_investigator_role.sql # Additive Investigator role migration
 ├── seed.php                # Demo accounts and sample pets
 ├── uploads/pets/           # Uploaded pet photos
 ├── src/
@@ -45,7 +47,11 @@ PetAdoption/
    psql -U postgres -d pet_adoption -f C:\xampp\htdocs\PetAdoption\migration_pet_rehoming_responses.sql
    psql -U postgres -d pet_adoption -f C:\xampp\htdocs\PetAdoption\migration_email_verification.sql
    psql -U postgres -d pet_adoption -f C:\xampp\htdocs\PetAdoption\migration_analytics_indexes.sql
+   psql -U postgres -d pet_adoption -f C:\xampp\htdocs\PetAdoption\migration_multi_branch_management.sql
+   psql -U postgres -d pet_adoption -f C:\xampp\htdocs\PetAdoption\migration_investigator_role.sql
    ```
+
+   Apply the multi-branch migration after the existing migrations above, then apply the Investigator migration. The branch migration creates a default **Main Branch**, backfills existing pets and branch-scoped records without deleting data, adds foreign keys and indexes, and introduces the `branch_admin` role. The Investigator migration safely extends the role constraint and enforces branch assignment for staff-equivalent roles. Existing `admin` accounts remain Super Admins. Super Admins can add/edit/deactivate branches and assign staff, investigators, or a branch administrator from the app; branch administrators, staff, and investigators are restricted to their active assigned branch by the API. Deactivated branches retain their records but are not available for public browsing or new assignments.
 
 3. Edit `config.php` or set the corresponding `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASS` environment variables to match your PostgreSQL credentials. The frontend origin defaults to `http://localhost:5173`.
 4. In XAMPP's active `php.ini`, enable the PostgreSQL PDO extension (`extension=pdo_pgsql`) and restart Apache. Set `upload_max_filesize=2M` and `post_max_size=24M` to support the maximum allowed pet photos and response documents in one submission. The PHP command-line runtime used for seeding must also have `pdo_pgsql` enabled.
@@ -85,6 +91,8 @@ To try it, put the project in a private Git repository that you control, then cr
 ## Notes
 
 - Uploaded photos are limited to JPG, PNG, and WebP files up to 2 MB. PHP execution is denied inside `uploads/pets/`.
+- Password fields include a show/hide control; password values remain subject to the existing password hashing and authentication flow. Form errors are shown inline, with server-side validation retained as the authority.
+- Pet listings display their branch, public browsing excludes inactive branches, and adopters can select a preferred active branch on an application. Pet, application, rehoming, health, account, and activity records are associated with branch IDs; branch transfers are limited to Super Admins.
 - Standard users use one account for both adoption applications and pet rehoming. Contact details and address can be updated in the shared profile. Submissions begin in Pending review, remain private until admin approval, and can be returned for additional information or rejected. Requests stay in the admin pending queue as `Needs More Information`; owner responses become `Resubmitted for Review`. Approval publishes an Available listing. Submitters can view inquiries for their own pets but cannot approve applications; staff/admin manage adoption decisions.
 - Rehoming submissions accept 1–6 photos. Submitter contact details are available to authorized administrators and are never included in public pet listing responses.
 - Information requests, owner responses, review decisions, status changes, and response attachments are preserved in a chronological submission history. Supporting documents are stored outside the public web root. Apply `migration_pet_rehoming_responses.sql` after the rehoming and unified-account migrations on existing databases.

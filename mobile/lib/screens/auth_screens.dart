@@ -28,6 +28,7 @@ class _SignInScreenState extends State<SignInScreen> {
   bool _busy = false;
   bool _terms = false;
   bool _obscure = true;
+  bool _confirmObscure = true;
   String? _error;
 
   @override
@@ -184,6 +185,7 @@ class _SignInScreenState extends State<SignInScreen> {
                         'Password',
                         obscure: _obscure,
                         suffix: IconButton(
+                          tooltip: _obscure ? 'Show password' : 'Hide password',
                           onPressed: () => setState(() => _obscure = !_obscure),
                           icon: Icon(
                             _obscure
@@ -203,7 +205,20 @@ class _SignInScreenState extends State<SignInScreen> {
                         _field(
                           _confirm,
                           'Confirm password',
-                          obscure: true,
+                          obscure: _confirmObscure,
+                          suffix: IconButton(
+                            tooltip: _confirmObscure
+                                ? 'Show password'
+                                : 'Hide password',
+                            onPressed: () => setState(
+                              () => _confirmObscure = !_confirmObscure,
+                            ),
+                            icon: Icon(
+                              _confirmObscure
+                                  ? Icons.visibility_outlined
+                                  : Icons.visibility_off_outlined,
+                            ),
+                          ),
                           validator: (value) => value != _password.text
                               ? 'Passwords do not match.'
                               : null,

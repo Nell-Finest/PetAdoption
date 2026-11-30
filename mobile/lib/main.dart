@@ -79,7 +79,7 @@ class _MainShellState extends State<MainShell> {
     final user = context.watch<AuthController>().user ?? const {};
     final role = user['role']?.toString() ?? 'adopter';
     final isAdmin = role == 'admin';
-    final isStaff = role == 'staff';
+    final isStaff = role == 'staff' || role == 'investigator';
 
     final destinations = isAdmin
         ? const [

@@ -98,6 +98,7 @@ function getSubmitError(error, form) {
   else if (/password|credentials|sign in/.test(normalized)) candidates = ['confirm_password','password','current_password','new_password'];
   else if (/contact number|phone/.test(normalized)) candidates = ['phone','applicant_phone'];
   else if (/deletion reason/.test(normalized)) candidates = ['reason','explanation'];
+  else if (/branch/.test(normalized)) candidates = ['branch_id','preferred_branch_id'];
   else if (/title/.test(normalized)) candidates = ['title'];
   else if (/terms and conditions|agree to the adoption terms/.test(normalized)) candidates = ['terms_accepted'];
   else if (/full name|name is required/.test(normalized)) candidates = ['full_name','applicant_full_name','name'];
@@ -220,14 +221,17 @@ function ValidatedForm({ children, onSubmit, ...props }) {
 
 function ValidatedField({ label, children, externalError, hideLabel = false }) {
   const { errors, validateField, clearField } = useContext(FormValidationContext);
+  const [passwordVisible, setPasswordVisible] = useState(false);
   const control = children;
   const name = control.props.name;
   const id = control.props.id || name;
   const error = externalError || errors[name];
   const checkbox = control.props.type === 'checkbox';
+  const password = control.props.type === 'password';
   const describedBy = [control.props['aria-describedby'], error ? `${id}-error` : ''].filter(Boolean).join(' ') || undefined;
   const input = cloneElement(control, {
     id,
+    type: password && passwordVisible ? 'text' : control.props.type,
     'aria-label': label,
     'aria-invalid': error ? 'true' : undefined,
     'aria-describedby': describedBy,
@@ -255,7 +259,21 @@ function ValidatedField({ label, children, externalError, hideLabel = false }) {
   return (
     <>
       {!hideLabel && <label className="form-label" htmlFor={id}>{label}</label>}
-      {input}
+      {password ? (
+        <span className="password-control">
+          {input}
+          <button
+            type="button"
+            className="password-toggle"
+            aria-label={passwordVisible ? 'Hide password' : 'Show password'}
+            aria-controls={id}
+            aria-pressed={passwordVisible}
+            onClick={() => setPasswordVisible((visible) => !visible)}
+          >
+            <i className={`bi ${passwordVisible ? 'bi-eye-slash' : 'bi-eye'}`} aria-hidden="true" />
+          </button>
+        </span>
+      ) : input}
       {error && <div className="invalid-feedback d-block" id={`${id}-error`} role="alert">{error}</div>}
     </>
   );
@@ -341,6 +359,8 @@ function App() {
   });
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [users, setUsers] = useState([]);
+  const [branches, setBranches] = useState([]);
+  const [branchFormBusy, setBranchFormBusy] = useState(false);
   const [activity, setActivity] = useState([]);
   const [activityDate, setActivityDate] = useState('');
   const [activityPage, setActivityPage] = useState(1);
@@ -401,6 +421,12 @@ function App() {
     } finally {
       if (pagedRequest && requestId === petsRequest.current) setPetsLoading(false);
     }
+  }
+
+  async function loadBranches() {
+    const result = await api('branches');
+    setBranches(result.branches || []);
+    return result.branches || [];
   }
 
   async function loadApplications(params = {}) {
@@ -487,14 +513,17 @@ function App() {
     }
     const requests = [api('stats'), api('applications'), api('history')];
     if (user?.role === 'admin') requests.push(api('users'), api('activity'), api('owner-pets'));
+    if (user?.role === 'branch_admin') requests.push(api('users'));
     const results = await Promise.all(requests);
     setStats(results[0].stats || {});
     setApplications(results[1].applications || []);
     setHistory(results[2].history || []);
-    if (user?.role === 'admin') {
+    if (['admin','branch_admin'].includes(user?.role)) {
       setUsers(results[3].users || []);
       setActivity(results[4].activity || []);
       setReviewPets(results[5].pets || []);
+    } else if (user?.role === 'branch_admin') {
+      setUsers(results[3].users || []);
     }
   }
 
@@ -510,6 +539,10 @@ function App() {
         setPage((currentPage) => currentPage === 'verify-email' ? 'home' : currentPage);
       }
     }).catch((error) => notifyError(error));
+  }, []);
+
+  useEffect(() => {
+    loadBranches().catch((error) => notifyError(error));
   }, []);
 
   useEffect(() => {
@@ -603,18 +636,29 @@ function App() {
           await loadApplications(user.role === 'adopter' ? {} : applicationFilters);
         }
         if (page === 'manage-pets' && user) await loadPets(true);
+        if (page === 'manage-pets' && user?.role === 'admin') await loadBranches();
         if (page === 'owner-pets' && user?.role === 'adopter') await loadOwnerPets();
-        if (page === 'review-pets' && user?.role === 'admin') await loadReviewPets();
+        if (page === 'review-pets' && ['admin','branch_admin'].includes(user?.role)) await loadReviewPets();
         if (page === 'deleted-pets' && user?.role === 'admin') await loadDeletedPets();
         if (page === 'profile' && user) {
           const result = await api('profile');
           if (active) setProfile(result.user);
         }
-        if (page === 'users' && user?.role === 'admin') {
-          const result = await api('users');
-          if (active) setUsers(result.users || []);
+        if (page === 'users' && ['admin','branch_admin'].includes(user?.role)) {
+          const results = await Promise.all([
+            api('users'),
+            ...(user.role === 'admin' ? [api('branches')] : []),
+          ]);
+          if (active) {
+            setUsers(results[0].users || []);
+            if (results[1]) setBranches(results[1].branches || []);
+          }
         }
-        if (page === 'activity' && user?.role === 'admin') {
+        if (page === 'branches' && user?.role === 'admin') {
+          const result = await api('branches');
+          if (active) setBranches(result.branches || []);
+        }
+        if (page === 'activity' && ['admin','branch_admin'].includes(user?.role)) {
           const result = await api('activity', { params: { date: activityDate, page: activityPage } });
           if (active) {
             setActivity(result.activity || []);
@@ -1037,12 +1081,52 @@ function App() {
   async function updateUser(account, changes) {
     try {
       await api('users', { method: 'PUT', params: { id: account.id }, data: changes });
-      const result = await api('users');
-      setUsers(result.users || []);
+      const results = await Promise.all([
+        api('users'),
+        ...(user?.role === 'admin' ? [api('branches')] : []),
+      ]);
+      setUsers(results[0].users || []);
+      if (results[1]) setBranches(results[1].branches || []);
       notify('Account updated.');
     } catch (error) { notifyError(error); }
   }
 
+  async function saveBranch(event, branch) {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(event.currentTarget).entries());
+    setBranchFormBusy(true);
+    try {
+      await api('branches', {
+        method: branch?.id ? 'PUT' : 'POST',
+        params: branch?.id ? { id: branch.id } : undefined,
+        data: values,
+      });
+      await loadBranches();
+      notify(branch?.id ? 'Branch updated.' : 'Branch created.');
+      return true;
+    } catch (error) {
+      throw error;
+    } finally {
+      setBranchFormBusy(false);
+    }
+  }
+
+  async function updateBranch(branch, changes) {
+    setBranchFormBusy(true);
+    try {
+      await api('branches', {
+        method: 'PUT',
+        params: { id: branch.id },
+        data: { ...branch, ...changes },
+      });
+      await loadBranches();
+      notify('Branch status updated.');
+    } catch (error) {
+      notifyError(error);
+    } finally {
+      setBranchFormBusy(false);
+    }
+  }
   async function saveProfile(event) {
     event.preventDefault();
     const values = addCountryCode(Object.fromEntries(new FormData(event.currentTarget).entries()));
@@ -1083,10 +1167,11 @@ function App() {
               {user && <NavButton onClick={() => setPage('notifications')}><i className="bi bi-bell-fill me-1" aria-hidden="true" />Notifications{notifications.some((item) => !item.read_at) && <span className="nav-count">{notifications.filter((item) => !item.read_at).length}</span>}</NavButton>}
               {user?.role === 'adopter' && <NavButton onClick={() => setPage('owner-pets')}>My listed pets</NavButton>}
               {user?.role === 'adopter' && <NavButton onClick={() => { setOwnerPetModal({}); setPage('owner-pets'); }}>Rehome a pet</NavButton>}
-              {['staff','admin'].includes(user?.role) && <NavButton onClick={() => setPage('manage-pets')}>Manage pets</NavButton>}
-              {user?.role === 'admin' && <NavButton onClick={() => { setReviewTab('queue'); setPage('review-pets'); }}>Pet submissions{reviewPets.filter((pet) => ['Pending','Needs More Information','Resubmitted for Review'].includes(pet.review_status)).length > 0 && <span className="nav-count">{reviewPets.filter((pet) => ['Pending','Needs More Information','Resubmitted for Review'].includes(pet.review_status)).length}</span>}</NavButton>}
+              {['staff','investigator','branch_admin','admin'].includes(user?.role) && <NavButton onClick={() => setPage('manage-pets')}>Manage pets</NavButton>}
+              {['admin','branch_admin'].includes(user?.role) && <NavButton onClick={() => { setReviewTab('queue'); setPage('review-pets'); }}>Pet submissions{reviewPets.filter((pet) => ['Pending','Needs More Information','Resubmitted for Review'].includes(pet.review_status)).length > 0 && <span className="nav-count">{reviewPets.filter((pet) => ['Pending','Needs More Information','Resubmitted for Review'].includes(pet.review_status)).length}</span>}</NavButton>}
               {user?.role === 'admin' && <NavButton onClick={() => setPage('deleted-pets')}>Deleted records</NavButton>}
-              {user?.role === 'admin' && <NavButton onClick={() => setPage('users')}>Accounts</NavButton>}
+              {['admin','branch_admin'].includes(user?.role) && <NavButton onClick={() => setPage('users')}>{user.role === 'admin' ? 'Accounts' : 'Branch staff'}</NavButton>}
+              {user?.role === 'admin' && <NavButton onClick={() => setPage('branches')}>Branches</NavButton>}
               {user?.role === 'admin' && <NavButton onClick={() => setPage('analytics')}>Analytics</NavButton>}
               {user ? (
                 <div className="dropdown" ref={accountMenuRef}>
@@ -1108,7 +1193,7 @@ function App() {
 
       <main className={page === 'pets' && !selectedPet ? 'find-main' : undefined}>
         {inlineError && !applicationDetail && <div className="container inline-page-error"><div className="alert alert-danger d-flex align-items-start justify-content-between gap-3 mb-0" role="alert"><span>{inlineError}</span><button type="button" className="btn-close" onClick={() => setInlineError('')} aria-label="Dismiss error" /></div></div>}
-        {selectedPet ? <PetDetails pet={selectedPet} user={user} onBack={() => setSelectedPet(null)} onApply={submitApplication} applicationSubmitting={applicationSubmitting} onLogin={() => { setSelectedPet(null); setPage('login'); }} /> : (
+        {selectedPet ? <PetDetails pet={selectedPet} user={user} branches={branches} onBack={() => setSelectedPet(null)} onApply={submitApplication} applicationSubmitting={applicationSubmitting} onLogin={() => { setSelectedPet(null); setPage('login'); }} /> : (
           <>
             {page === 'home' && <Home pets={pets} onBrowse={() => setPage('pets')} onSelect={openPet} />}
             {page === 'pets' && <PetListing pets={pets} filters={filters} onFiltersChange={updatePetFilters} pagination={petPagination} loading={petsLoading} onPageChange={setPetPage} onSelect={openPet} />}
@@ -1117,13 +1202,14 @@ function App() {
             {page === 'dashboard' && user && <Dashboard user={user} stats={stats} applications={applications} history={history} ownerPets={ownerPets} onReview={reviewApplication} onView={viewApplication} onNavigate={setPage} onEditPet={setOwnerPetModal} onRespondPet={(pet) => setOwnerPetModal({ ...pet, responseMode: true })} onSelectPet={async (id) => { const pet = pets.find((item) => Number(item.id) === Number(id)) || { id }; openPet(pet); }} />}
             {page === 'applications' && user && <ApplicationsPage applications={applications} role={user.role} filters={applicationFilters} onFiltersChange={setApplicationFilters} onView={viewApplication} onDownloadPdf={downloadApplicationDocument} pdfBusy={pdfBusy} />}
             {page === 'notifications' && user && <NotificationsPage notifications={notifications} onOpen={openNotification} onMarkRead={markNotificationRead} onMarkAllRead={markAllNotificationsRead} />}
-            {page === 'manage-pets' && ['staff','admin'].includes(user?.role) && <ManagePets pets={pets} canArchive={user.role === 'admin'} onAdd={() => setPetModal({ ...blankPet })} onEdit={(pet) => setPetModal({ ...blankPet, ...pet })} onDelete={deletePet} onHealth={showHealth} />}
+            {page === 'manage-pets' && ['staff','investigator','branch_admin','admin'].includes(user?.role) && <ManagePets pets={pets} canArchive={user.role === 'admin'} onAdd={() => setPetModal({ ...blankPet })} onEdit={(pet) => setPetModal({ ...blankPet, ...pet })} onDelete={deletePet} onHealth={showHealth} />}
             {page === 'owner-pets' && user?.role === 'adopter' && <OwnerPetsPage pets={ownerPets} applications={applications.filter((application) => application.is_owner_inquiry)} onAdd={() => setOwnerPetModal({})} onEdit={setOwnerPetModal} onRespond={(pet) => setOwnerPetModal({ ...pet, responseMode: true })} onViewApplications={() => setPage('applications')} />}
-            {page === 'review-pets' && user?.role === 'admin' && <PetSubmissionReviewPage pets={reviewPets} busy={busy} tab={reviewTab} onTabChange={setReviewTab} onReview={reviewPetSubmission} onDelete={deletePet} onDownloadPdf={downloadRehomingDocument} pdfBusy={pdfBusy} />}
+            {page === 'review-pets' && ['admin','branch_admin'].includes(user?.role) && <PetSubmissionReviewPage pets={reviewPets} busy={busy} canArchive={user.role === 'admin'} tab={reviewTab} onTabChange={setReviewTab} onReview={reviewPetSubmission} onDelete={deletePet} onDownloadPdf={downloadRehomingDocument} pdfBusy={pdfBusy} />}
             {page === 'deleted-pets' && user?.role === 'admin' && <DeletedPetsPage pets={deletedPets} audit={deletionAudit} restoreBusyId={restoreBusyId} onRestore={restorePet} />}
             {page === 'profile' && user && <ProfilePage profile={profile || user} onSave={saveProfile} onPassword={savePassword} onRequestEmailChange={startEmailChange} busy={busy} pendingEmail={verificationPurpose === 'email_change' ? pendingVerificationEmail : ''} onResumeEmailChange={() => setPage('verify-email')} />}
-            {page === 'users' && user?.role === 'admin' && <UsersPage users={users} onUpdate={updateUser} />}
-            {page === 'activity' && user?.role === 'admin' && <ActivityPage activity={activity} date={activityDate} onDateChange={(date) => { setActivityDate(date); setActivityPage(1); }} pagination={activityPagination} onPageChange={setActivityPage} />}
+            {page === 'users' && ['admin','branch_admin'].includes(user?.role) && <UsersPage users={users} branches={branches} role={user.role} onUpdate={updateUser} />}
+            {page === 'branches' && user?.role === 'admin' && <BranchesPage branches={branches} busy={branchFormBusy} onSave={saveBranch} onUpdate={updateBranch} />}
+            {page === 'activity' && ['admin','branch_admin'].includes(user?.role) && <ActivityPage activity={activity} date={activityDate} onDateChange={(date) => { setActivityDate(date); setActivityPage(1); }} pagination={activityPagination} onPageChange={setActivityPage} />}
             {page === 'analytics' && user?.role === 'admin' && <AnalyticsDashboard analytics={analytics} filters={analyticsFilters} onApplyFilters={setAnalyticsFilters} loading={analyticsLoading} onNavigate={setPage} />}
           </>
         )}
@@ -1131,8 +1217,8 @@ function App() {
 
       <Footer onBrowse={() => setPage('pets')} />
 
-      {petModal && <PetModal pet={petModal} onClose={() => setPetModal(null)} onSave={savePet} />}
-      {user?.role === 'adopter' && ownerPetModal && <OwnerPetModal pet={ownerPetModal} responseMode={Boolean(ownerPetModal.responseMode)} busy={busy} onClose={() => setOwnerPetModal(null)} onSave={saveOwnerPet} />}
+      {petModal && <PetModal pet={petModal} branches={branches} canAssignBranch={user?.role === 'admin'} onClose={() => setPetModal(null)} onSave={savePet} />}
+      {user?.role === 'adopter' && ownerPetModal && <OwnerPetModal pet={ownerPetModal} branches={branches} responseMode={Boolean(ownerPetModal.responseMode)} busy={busy} onClose={() => setOwnerPetModal(null)} onSave={saveOwnerPet} />}
       {healthPet && <HealthModal pet={healthPet} records={healthRecords} form={healthForm} setForm={setHealthForm} onClose={() => setHealthPet(null)} onSubmit={addHealth} onDelete={deleteHealth} />}
       {applicationDetail && <ApplicationDetailsModal detail={applicationDetail} loading={applicationDetailLoading} role={user?.role} busy={applicationActionBusy} pdfBusy={pdfBusy} error={inlineError} onClearError={() => setInlineError('')} onDownloadPdf={downloadApplicationDocument} onClose={() => { applicationDetailRequest.current += 1; setApplicationDetail(null); }} onReview={reviewApplication} onAddNote={addApplicationNote} onSaveInterview={saveApplicationInterview} />}
       {deletionTarget && <DeletePetModal pet={deletionTarget} busy={deletionBusy} onCancel={() => setDeletionTarget(null)} onConfirm={archivePet} />}
@@ -1185,7 +1271,7 @@ function Home({ pets, onBrowse, onSelect }) {
 function PetCard({ pet, onClick }) {
   return <article className="pet-card" onClick={onClick} role="button" tabIndex="0" onKeyDown={(event) => event.key === 'Enter' && onClick()}>
     <div className="pet-card-photo"><img src={photoUrl(pet.photo) || fallbackPhoto} alt={pet.name} /><span className="pet-type">{pet.type}</span><button aria-label={`View ${pet.name}`} className="favorite-mark" onClick={(event) => { event.stopPropagation(); onClick(); }}><i className="bi bi-arrow-up-right" /></button></div>
-    <div className="pet-card-body"><div className="d-flex justify-content-between align-items-start"><div><h3>{pet.name}</h3><p className="pet-breed">{pet.breed || pet.type} · {ageLabel(pet.age_months)}</p></div><span className="gender-chip">{pet.gender === 'Female' ? '♀' : '♂'}</span></div><div className="pet-card-bottom"><span><i className="bi bi-rulers me-1" />{pet.size} size</span><span className="text-green fw-semibold">Meet me <i className="bi bi-arrow-right" /></span></div></div>
+    <div className="pet-card-body"><div className="d-flex justify-content-between align-items-start"><div><h3>{pet.name}</h3><p className="pet-breed">{pet.breed || pet.type} · {ageLabel(pet.age_months)}</p><p className="pet-breed"><i className="bi bi-geo-alt me-1" />{pet.branch_name || 'Shelter branch'}</p></div><span className="gender-chip">{pet.gender === 'Female' ? '♀' : pet.gender === 'Male' ? '♂' : '?'}</span></div><div className="pet-card-bottom"><span><i className="bi bi-rulers me-1" />{pet.size} size</span><span className="text-green fw-semibold">Meet me <i className="bi bi-arrow-right" /></span></div></div>
   </article>;
 }
 
@@ -1233,7 +1319,7 @@ function PetListing({ pets, filters, onFiltersChange, pagination, loading, onPag
   </section>;
 }
 
-function PetDetails({ pet, user, onBack, onApply, applicationSubmitting, onLogin }) {
+function PetDetails({ pet, user, branches, onBack, onApply, applicationSubmitting, onLogin }) {
   const photos = pet.photos?.length ? pet.photos : pet.photo ? [pet.photo] : [];
   const [activePhoto, setActivePhoto] = useState(photos[0] || '');
   useEffect(() => setActivePhoto(photos[0] || ''), [pet.id]);
@@ -1241,7 +1327,7 @@ function PetDetails({ pet, user, onBack, onApply, applicationSubmitting, onLogin
     <button className="back-link mb-4" onClick={onBack}><i className="bi bi-arrow-left me-2" />Back to pets</button>
     <div className="row g-5">
       <div className="col-lg-6"><div className="detail-photo"><img src={photoUrl(activePhoto || pet.photo) || fallbackPhoto} alt={pet.name} /><span className={`status-label ${pet.status === 'Available' ? 'status-available' : ''}`}>{pet.status}</span></div>{photos.length > 1 && <div className="pet-photo-gallery">{photos.map((photo, index) => <button type="button" className={photo === activePhoto ? 'active' : ''} key={photo} onClick={() => setActivePhoto(photo)} aria-label={`View photo ${index + 1} of ${pet.name}`}><img src={photoUrl(photo)} alt="" /></button>)}</div>}</div>
-      <div className="col-lg-6 detail-copy"><span className="eyebrow">A NEW FRIEND AWAITS</span><h1>{pet.name}<span className="gender-chip ms-3">{pet.gender === 'Female' ? '♀' : '♂'}</span></h1><p className="detail-subtitle">{pet.breed || pet.type} · {pet.color || 'One of a kind'}</p>
+      <div className="col-lg-6 detail-copy"><span className="eyebrow">A NEW FRIEND AWAITS</span><h1>{pet.name}<span className="gender-chip ms-3">{pet.gender === 'Female' ? '♀' : pet.gender === 'Male' ? '♂' : '?'}</span></h1><p className="detail-subtitle">{pet.breed || pet.type} · {pet.color || 'One of a kind'}</p><p className="detail-subtitle"><i className="bi bi-geo-alt me-1" />{pet.branch_name || 'Shelter branch'}</p>
         <div className="pet-facts"><div><i className="bi bi-cake2" /><span>AGE<strong>{ageLabel(pet.age_months)}</strong></span></div><div><i className="bi bi-rulers" /><span>SIZE<strong>{pet.size}</strong></span></div><div><i className="bi bi-gender-ambiguous" /><span>GENDER<strong>{pet.gender}</strong></span></div></div>
         <h3 className="detail-heading">A little about {pet.name}</h3><p className="detail-paragraph">{pet.description || `${pet.name} is looking forward to meeting a loving family.`}</p>
         <h3 className="detail-heading">Health & care</h3><p className="detail-paragraph">{pet.health_info || 'Our shelter team can share more about this pet’s health and care needs.'}</p>{pet.vaccination_status && <p className="detail-paragraph mb-1">Vaccination: {pet.vaccination_status === 'Yes' ? 'Vaccinated' : pet.vaccination_status === 'No' ? 'Not vaccinated' : 'Unknown'}</p>}{pet.neutered_status && <p className="detail-paragraph">Neutered / spayed: {pet.neutered_status}</p>}
@@ -1250,11 +1336,11 @@ function PetDetails({ pet, user, onBack, onApply, applicationSubmitting, onLogin
         <div className="detail-action">{pet.status === 'Available' ? pet.is_own_pet ? <div className="alert alert-light border mb-0">You cannot apply to adopt a pet you submitted.</div> : user?.role === 'adopter' ? <button className="btn btn-green btn-lg rounded-pill w-100" data-bs-toggle="modal" data-bs-target="#application-modal">Adopt This Pet <i className="bi bi-arrow-right ms-2" /></button> : user ? <div className="alert alert-light border mb-0">Sign in with a standard account to apply for {pet.name}.</div> : <button className="btn btn-green btn-lg rounded-pill w-100" onClick={onLogin}>Adopt This Pet <i className="bi bi-arrow-right ms-2" /></button> : <div className="alert alert-light border mb-0">This pet is not currently accepting applications.</div>}</div>
       </div>
     </div>
-    <AdoptionApplicationWizard pet={pet} user={user} onApply={onApply} submitting={applicationSubmitting} />
+    <AdoptionApplicationWizard key={pet.id} pet={pet} user={user} branches={branches} onApply={onApply} submitting={applicationSubmitting} />
   </section>;
 }
 
-function AdoptionApplicationWizard({ pet, user, onApply, submitting }) {
+function AdoptionApplicationWizard({ pet, user, branches, onApply, submitting }) {
   const [step, setStep] = useState(1);
   const [error, setError] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
@@ -1263,6 +1349,7 @@ function AdoptionApplicationWizard({ pet, user, onApply, submitting }) {
     applicant_phone: user?.phone || '',
     applicant_email: user?.email || '',
     applicant_address: user?.address || '',
+    preferred_branch_id: String(pet.branch_id || ''),
   }));
   const stepNames = ['Personal information','Pet information','Home & living','Pet care','Commitment','Documents','Agreement'];
 
@@ -1409,6 +1496,7 @@ function AdoptionApplicationWizard({ pet, user, onApply, submitting }) {
                 <p className="application-intro">Pet details are supplied by the shelter and cannot be changed in your application.</p>
                 <div className="row g-3 application-pet-summary">
                   {[['Pet name', pet.name], ['Pet type', ['Dog','Cat'].includes(pet.type) ? pet.type : 'Others'], ['Breed', pet.breed || 'Not specified'], ['Age', ageLabel(pet.age_months)]].map(([label, value]) => <div className="col-sm-6" key={label}><label className="form-label">{label}</label><input className="form-control" readOnly value={value} /></div>)}
+                  {branches.length > 0 && <div className="col-12"><label className="form-label" htmlFor="application-preferred-branch">Preferred branch for follow-up</label><select id="application-preferred-branch" className={`form-select${fieldErrors.preferred_branch_id ? ' is-invalid' : ''}`} name="preferred_branch_id" value={draft.preferred_branch_id || String(pet.branch_id || '')} onChange={updateField} required>{branches.filter((branch) => branch.is_active !== false && branch.is_active !== 'f').map((branch) => <option key={branch.id} value={branch.id}>{branch.name}{Number(branch.id) === Number(pet.branch_id) ? ' · pet location' : ''}</option>)}</select>{fieldError('preferred_branch_id')}</div>}
                   <div className="col-12"><label className="form-label" htmlFor="application-reason-for-pet">Reason for choosing this pet</label><textarea id="application-reason-for-pet" className={`form-control${fieldErrors.reason_for_pet ? ' is-invalid' : ''}`} aria-invalid={fieldErrors.reason_for_pet ? 'true' : undefined} name="reason_for_pet" rows="4" minLength="20" maxLength="2000" required defaultValue={draft.reason_for_pet || ''} placeholder={`What makes ${pet.name} a good match for you?`} />{fieldError('reason_for_pet')}</div>
                 </div>
               </section>
@@ -1675,7 +1763,7 @@ function Dashboard({ user, stats, applications, history, ownerPets, onReview, on
       <div className="page-title">
         <div>
           <span className="eyebrow">{user.role === 'admin' ? 'SYSTEM OVERVIEW' : 'SHELTER WORKSPACE'}</span>
-          <h1>{user.role === 'admin' ? 'Administrator dashboard' : 'Staff dashboard'}</h1>
+          <h1>{user.role === 'admin' ? 'Administrator dashboard' : user.role === 'investigator' ? 'Investigator dashboard' : 'Staff dashboard'}</h1>
           <p>Welcome, {user.full_name}. Here’s what’s happening at the shelter.</p>
         </div>
         <div className="d-flex gap-2">
@@ -1706,8 +1794,8 @@ function Dashboard({ user, stats, applications, history, ownerPets, onReview, on
 
 function AdminAnalytics({ analytics }) {
   const countFor = (rows, key, label) => Number(rows.find((row) => row[key] === label)?.count || 0);
-  const userRows = ['adopter', 'staff', 'admin'].map((role) => ({
-    label: `${role[0].toUpperCase()}${role.slice(1)}`,
+  const userRows = ['adopter', 'staff', 'investigator', 'admin'].map((role) => ({
+    label: role === 'adopter' ? 'Regular User' : `${role[0].toUpperCase()}${role.slice(1)}`,
     value: countFor(analytics.users_by_role, 'role', role),
   }));
   const petStatusRows = ['Available', 'Pending Adoption', 'Adopted'].map((status) => ({
@@ -1792,7 +1880,7 @@ function MonthlyAnalytics({ months }) {
 function ApplicationsPage({ applications, role, filters, onFiltersChange, onView, onDownloadPdf, pdfBusy }) {
   const [searchText, setSearchText] = useState(filters.search);
   useEffect(() => setSearchText(filters.search), [filters.search]);
-  const managed = ['staff','admin'].includes(role);
+  const managed = ['staff','investigator','branch_admin','admin'].includes(role);
 
   return (
     <section className="container page-section">
@@ -1833,7 +1921,7 @@ function NotificationsPage({ notifications, onOpen, onMarkRead, onMarkAllRead })
 }
 
 function ApplicationsTable({ applications, role, onView, onDownloadPdf, pdfBusy }) {
-  const managed = ['staff','admin'].includes(role);
+  const managed = ['staff','investigator','branch_admin','admin'].includes(role);
   return (
     <div className="table-card">
       <div className="table-responsive">
@@ -1848,7 +1936,7 @@ function ApplicationsTable({ applications, role, onView, onDownloadPdf, pdfBusy 
                 <td>{new Date(app.created_at).toLocaleDateString()}</td>
                 <td>{new Date(app.updated_at || app.created_at).toLocaleDateString()}</td>
                 <td><StatusBadge status={app.status} /></td>
-                <td><div className="d-flex flex-wrap gap-2"><button className="btn btn-sm btn-outline-green rounded-pill" type="button" onClick={() => onView(app.id)}>View details</button>{role === 'admin' && <button className="btn btn-sm btn-light rounded-pill" type="button" disabled={Boolean(pdfBusy)} onClick={() => onDownloadPdf(app.id)}>{pdfBusy === `application:${app.id}` ? <><span className="spinner-border spinner-border-sm me-1" role="status" />Generating…</> : <><i className="bi bi-file-earmark-pdf me-1" />Download PDF</>}</button>}</div></td>
+                <td><div className="d-flex flex-wrap gap-2"><button className="btn btn-sm btn-outline-green rounded-pill" type="button" onClick={() => onView(app.id)}>View details</button>{['admin','branch_admin'].includes(role) && <button className="btn btn-sm btn-light rounded-pill" type="button" disabled={Boolean(pdfBusy)} onClick={() => onDownloadPdf(app.id)}>{pdfBusy === `application:${app.id}` ? <><span className="spinner-border spinner-border-sm me-1" role="status" />Generating…</> : <><i className="bi bi-file-earmark-pdf me-1" />Download PDF</>}</button>}</div></td>
               </tr>
             ))}
             {!applications.length && <tr><td colSpan={managed ? 7 : 6}><EmptyState title="No applications found" text={managed ? 'Try another search or status filter.' : 'Applications you submit and inquiries on your listed pets will appear here.'} compact /></td></tr>}
@@ -1923,25 +2011,26 @@ function PetSubmissionTimeline({ history }) {
   })}</ol>;
 }
 
-function OwnerPetModal({ pet = {}, responseMode = false, busy, onClose, onSave }) {
+function OwnerPetModal({ pet = {}, branches, responseMode = false, busy, onClose, onSave }) {
   const editing = Boolean(pet.id);
   return <div className="modal-backdrop-custom"><div className="modal-dialog modal-dialog-centered modal-lg"><div className="modal-content modal-soft"><ValidatedForm onSubmit={onSave} encType="multipart/form-data">
     <div className="modal-header"><div><span className="eyebrow">{responseMode ? 'ADMIN REVIEW RESPONSE' : 'PET SUBMISSION'}</span><h2 className="modal-title fs-4">{responseMode ? `Respond about ${pet.name}` : editing ? `Update ${pet.name}` : 'Submit a pet for adoption'}</h2></div><button type="button" className="btn-close" onClick={onClose} aria-label="Close form" /></div>
     <div className="modal-body"><p className="text-muted small">{responseMode ? 'Update the requested details, explain your response, and attach photos or supporting documents.' : 'Submissions are private until an administrator approves them. Pet photos must be JPG, PNG, or WebP (up to 2 MB each; maximum 6).'}</p>
       {responseMode && <div className="submission-response-alert mb-3"><strong>Administrator requested</strong><span>{pet.review_note}</span></div>}
       <div className="row g-3">
-        <div className="col-md-6"><label className="form-label" htmlFor="owner-pet-name">Pet name</label><ValidatedField label="Pet name" hideLabel><input id="owner-pet-name" className="form-control" name="name" defaultValue={pet.name || ''} maxLength="80" required /></ValidatedField></div>
+        <div className="col-md-6"><label className="form-label" htmlFor="owner-pet-name">Pet name</label><ValidatedField label="Pet name" hideLabel><input id="owner-pet-name" className="form-control" name="name" defaultValue={pet.name || ''} minLength="2" maxLength="80" required /></ValidatedField></div>
         <div className="col-md-6"><label className="form-label" htmlFor="owner-pet-type">Pet type</label><ValidatedField label="Pet type" hideLabel><select id="owner-pet-type" className="form-select" name="type" defaultValue={pet.type || 'Dog'}>{['Dog','Cat','Bird','Rabbit','Other'].map((type) => <option key={type}>{type}</option>)}</select></ValidatedField></div>
-        <div className="col-md-6"><label className="form-label" htmlFor="owner-pet-breed">Breed</label><ValidatedField label="Breed" hideLabel><input id="owner-pet-breed" className="form-control" name="breed" defaultValue={pet.breed || ''} maxLength="80" /></ValidatedField></div>
+        <div className="col-md-6"><label className="form-label" htmlFor="owner-pet-breed">Breed</label><ValidatedField label="Breed" hideLabel><input id="owner-pet-breed" className="form-control" name="breed" defaultValue={pet.breed || ''} maxLength="80" required placeholder="Enter a breed, Mixed Breed, or Unknown" /></ValidatedField></div>
         <div className="col-md-6"><label className="form-label" htmlFor="owner-pet-age">Age in months</label><ValidatedField label="Age in months" hideLabel><input id="owner-pet-age" className="form-control" name="age_months" type="number" min="0" max="240" defaultValue={pet.age_months ?? ''} required /></ValidatedField></div>
-        <div className="col-md-4"><label className="form-label" htmlFor="owner-pet-gender">Gender</label><ValidatedField label="Gender" hideLabel><select id="owner-pet-gender" className="form-select" name="gender" defaultValue={pet.gender || 'Female'}><option>Female</option><option>Male</option></select></ValidatedField></div>
+        {!editing && branches.length > 0 && <div className="col-md-6"><label className="form-label" htmlFor="owner-pet-branch">Preferred branch</label><ValidatedField label="Preferred branch" hideLabel><select id="owner-pet-branch" className="form-select" name="branch_id" defaultValue={pet.branch_id || branches[0].id} required>{branches.filter((branch) => branch.is_active !== false && branch.is_active !== 'f').map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select></ValidatedField></div>}
+        <div className="col-md-4"><label className="form-label" htmlFor="owner-pet-gender">Gender</label><ValidatedField label="Gender" hideLabel><select id="owner-pet-gender" className="form-select" name="gender" defaultValue={pet.gender || 'Unknown'} required><option>Male</option><option>Female</option><option>Unknown</option></select></ValidatedField></div>
         <div className="col-md-4"><label className="form-label" htmlFor="owner-pet-size">Size</label><ValidatedField label="Size" hideLabel><select id="owner-pet-size" className="form-select" name="size" defaultValue={pet.size || 'Small'}>{['Small','Medium','Large'].map((size) => <option key={size}>{size}</option>)}</select></ValidatedField></div>
         <div className="col-md-4"><label className="form-label" htmlFor="owner-pet-color">Color</label><ValidatedField label="Color" hideLabel><input id="owner-pet-color" className="form-control" name="color" defaultValue={pet.color || ''} maxLength="50" /></ValidatedField></div>
         <div className="col-md-6"><label className="form-label" htmlFor="owner-pet-vaccination">Vaccination status</label><ValidatedField label="Vaccination status" hideLabel><select id="owner-pet-vaccination" className="form-select" name="vaccination_status" defaultValue={pet.vaccination_status || 'Unknown'}>{['Yes','No','Unknown'].map((value) => <option key={value} value={value}>{value === 'Yes' ? 'Vaccinated' : value === 'No' ? 'Not vaccinated' : 'Unknown'}</option>)}</select></ValidatedField></div>
         <div className="col-md-6"><label className="form-label" htmlFor="owner-pet-neutered">Neutered / spayed</label><ValidatedField label="Neutered / spayed" hideLabel><select id="owner-pet-neutered" className="form-select" name="neutered_status" defaultValue={pet.neutered_status || 'Unknown'}>{['Yes','No','Unknown'].map((value) => <option key={value} value={value}>{value === 'Yes' ? 'Yes' : value === 'No' ? 'No' : 'Unknown'}</option>)}</select></ValidatedField></div>
-        <div className="col-12"><label className="form-label" htmlFor="owner-pet-health">Health condition</label><ValidatedField label="Health condition" hideLabel><textarea id="owner-pet-health" className="form-control" name="health_info" rows="2" maxLength="2000" defaultValue={pet.health_info || ''} required /></ValidatedField></div>
-        <div className="col-12"><label className="form-label" htmlFor="owner-pet-description">Pet description</label><ValidatedField label="Pet description" hideLabel><textarea id="owner-pet-description" className="form-control" name="description" rows="3" maxLength="3000" defaultValue={pet.description || ''} required /></ValidatedField></div>
-        <div className="col-12"><label className="form-label" htmlFor="owner-pet-reason">Reason for rehoming</label><ValidatedField label="Reason for rehoming" hideLabel><textarea id="owner-pet-reason" className="form-control" name="rehoming_reason" rows="3" maxLength="2000" defaultValue={pet.rehoming_reason || ''} required /></ValidatedField></div>
+        <div className="col-12"><label className="form-label" htmlFor="owner-pet-health">Health information</label><ValidatedField label="Health information" hideLabel><textarea id="owner-pet-health" className="form-control" name="health_info" rows="2" minLength="3" maxLength="2000" defaultValue={pet.health_info || ''} required placeholder="Describe known health information, or enter Unknown / Not yet assessed" /></ValidatedField></div>
+        <div className="col-12"><label className="form-label" htmlFor="owner-pet-description">Pet description</label><ValidatedField label="Pet description" hideLabel><textarea id="owner-pet-description" className="form-control" name="description" rows="3" minLength="10" maxLength="3000" defaultValue={pet.description || ''} required /></ValidatedField></div>
+        <div className="col-12"><label className="form-label" htmlFor="owner-pet-reason">Reason for rehoming</label><ValidatedField label="Reason for rehoming" hideLabel><textarea id="owner-pet-reason" className="form-control" name="rehoming_reason" rows="3" minLength="10" maxLength="2000" defaultValue={pet.rehoming_reason || ''} required /></ValidatedField></div>
         <div className="col-12"><label className="form-label" htmlFor="owner-pet-photos">Pet photos {editing ? '(optional; new photos are added to the submission history)' : '(required; select multiple)'}</label><ValidatedField label="Pet photos" hideLabel><input id="owner-pet-photos" className="form-control" type="file" name="photos[]" accept="image/jpeg,image/png,image/webp" multiple required={!editing} /></ValidatedField>{editing && pet.photos?.length > 0 && <small className="text-muted d-block mt-2">{pet.photos.length} photo(s) currently on file.</small>}</div>
         {responseMode && <>
           <div className="col-12"><label className="form-label" htmlFor="owner-pet-response">Your explanation or comments</label><ValidatedField label="Your explanation or comments" hideLabel><textarea id="owner-pet-response" className="form-control" name="response_message" rows="3" maxLength="3000" required placeholder="Explain what you have clarified or attached." /></ValidatedField></div>
@@ -1953,7 +2042,7 @@ function OwnerPetModal({ pet = {}, responseMode = false, busy, onClose, onSave }
   </ValidatedForm></div></div></div>;
 }
 
-function PetSubmissionReviewPage({ pets, busy, tab, onTabChange, onReview, onDelete, onDownloadPdf, pdfBusy }) {
+function PetSubmissionReviewPage({ pets, busy, canArchive, tab, onTabChange, onReview, onDelete, onDownloadPdf, pdfBusy }) {
   const [notes, setNotes] = useState({});
   const queuePets = pets.filter((pet) => ['Pending','Needs More Information','Resubmitted for Review'].includes(pet.review_status));
   const resolvedPets = pets.filter((pet) => ['Approved','Rejected'].includes(pet.review_status));
@@ -1965,7 +2054,7 @@ function PetSubmissionReviewPage({ pets, busy, tab, onTabChange, onReview, onDel
       <button type="button" className={tab === 'reviewed' ? 'active' : ''} onClick={() => onTabChange('reviewed')}>Reviewed <span>{resolvedPets.length}</span></button>
     </div>
     {!visiblePets.length ? <EmptyState title={tab === 'reviewed' ? 'No reviewed submissions yet' : 'The review queue is clear'} text={tab === 'reviewed' ? 'Approved and rejected submissions will appear here.' : 'New submissions and owner responses will appear here for review.'} /> : <div className="row g-4">{visiblePets.map((pet) => <div className="col-12" key={pet.id}><article className="review-pet-card">
-      <div className="review-pet-heading"><div><span className="eyebrow">{pet.type} · {pet.breed || 'Breed not specified'} · {ageLabel(pet.age_months)}</span><h2>{pet.name}</h2></div><div className="d-flex flex-wrap align-items-center gap-2"><StatusBadge status={pet.review_status} /><button type="button" className="btn btn-sm btn-outline-green rounded-pill" disabled={Boolean(pdfBusy)} onClick={() => onDownloadPdf(pet)}>{pdfBusy === `rehoming:${pet.id}` ? <><span className="spinner-border spinner-border-sm me-1" role="status" />Generating…</> : <><i className="bi bi-file-earmark-pdf me-1" />Download PDF</>}</button><button type="button" className="btn btn-sm btn-outline-danger rounded-pill" onClick={() => onDelete(pet)}><i className="bi bi-archive me-1" />Archive</button></div></div>
+      <div className="review-pet-heading"><div><span className="eyebrow">{pet.type} · {pet.breed || 'Breed not specified'} · {ageLabel(pet.age_months)}</span><h2>{pet.name}</h2></div><div className="d-flex flex-wrap align-items-center gap-2"><StatusBadge status={pet.review_status} /><button type="button" className="btn btn-sm btn-outline-green rounded-pill" disabled={Boolean(pdfBusy)} onClick={() => onDownloadPdf(pet)}>{pdfBusy === `rehoming:${pet.id}` ? <><span className="spinner-border spinner-border-sm me-1" role="status" />Generating…</> : <><i className="bi bi-file-earmark-pdf me-1" />Download PDF</>}</button>{canArchive && <button type="button" className="btn btn-sm btn-outline-danger rounded-pill" onClick={() => onDelete(pet)}><i className="bi bi-archive me-1" />Archive</button>}</div></div>
       <div className="review-pet-photos">{(pet.photos?.length ? pet.photos : [pet.photo]).filter(Boolean).map((photo) => <img src={photoUrl(photo)} alt={`${pet.name} submitted photo`} key={photo} />)}</div>
       <div className="review-pet-info"><p><strong>Owner:</strong> {pet.owner_name} · {pet.owner_email} · {pet.owner_phone || 'No contact number'} · {pet.owner_address || 'No address'}</p><p><strong>Pet:</strong> {pet.gender} · {pet.size} · {pet.color || 'Color not specified'} · Vaccinated: {pet.vaccination_status} · Neutered/spayed: {pet.neutered_status}</p><p><strong>Health:</strong> {pet.health_info}</p><p><strong>Description:</strong> {pet.description}</p><p><strong>Reason for rehoming:</strong> {pet.rehoming_reason}</p></div>
       {pet.review_status === 'Needs More Information' && <div className="submission-response-alert"><strong><i className="bi bi-hourglass-split me-2" />Waiting for pet owner response</strong><span>{pet.review_note}</span></div>}
@@ -2002,7 +2091,7 @@ function StatusBadge({ status }) {
 
 function ApplicationDetailsModal({ detail, loading, role, busy, pdfBusy, error, onClearError, onDownloadPdf, onClose, onReview, onAddNote, onSaveInterview }) {
   const application = detail.application || {};
-  const managed = ['staff','admin'].includes(role);
+  const managed = ['staff','investigator','branch_admin','admin'].includes(role);
   const [status, setStatus] = useState(application.status || 'Pending');
   const [publicNote, setPublicNote] = useState('');
   const [internalNote, setInternalNote] = useState('');
@@ -2199,7 +2288,7 @@ function ApplicationDetailsModal({ detail, loading, role, busy, pdfBusy, error, 
               )}
             </div>
           )}
-          <div className="modal-footer">{role === 'admin' && !loading && <button type="button" className="btn btn-outline-green rounded-pill px-4" disabled={Boolean(pdfBusy)} onClick={() => onDownloadPdf(application.id)}>{pdfBusy === `application:${application.id}` ? <><span className="spinner-border spinner-border-sm me-2" role="status" />Generating PDF…</> : <><i className="bi bi-file-earmark-pdf me-2" />Download PDF</>}</button>}<button className="btn btn-light rounded-pill px-4" type="button" onClick={onClose}>Close</button></div>
+          <div className="modal-footer">{['admin','branch_admin'].includes(role) && !loading && <button type="button" className="btn btn-outline-green rounded-pill px-4" disabled={Boolean(pdfBusy)} onClick={() => onDownloadPdf(application.id)}>{pdfBusy === `application:${application.id}` ? <><span className="spinner-border spinner-border-sm me-2" role="status" />Generating PDF…</> : <><i className="bi bi-file-earmark-pdf me-2" />Download PDF</>}</button>}<button className="btn btn-light rounded-pill px-4" type="button" onClick={onClose}>Close</button></div>
         </div>
       </div>
     </div>
@@ -2314,19 +2403,43 @@ function DeletePetModal({ pet, busy, onCancel, onConfirm }) {
   </div>;
 }
 
-function PetModal({ pet, onClose, onSave }) {
+function PetModal({ pet, branches, canAssignBranch, onClose, onSave }) {
   const editing = Boolean(pet.id);
+  const [photoPreview, setPhotoPreview] = useState(pet.photo ? photoUrl(pet.photo) : '');
+  const [photoError, setPhotoError] = useState('');
+  useEffect(() => () => {
+    if (photoPreview.startsWith('blob:')) URL.revokeObjectURL(photoPreview);
+  }, [photoPreview]);
+  function handlePhotoChange(event) {
+    const file = event.currentTarget.files?.[0];
+    if (!file) return;
+    const validType = ['image/jpeg','image/png','image/webp'].includes(file.type);
+    const message = !validType ? 'Choose a JPEG, PNG, or WebP image.'
+      : file.size > 2 * 1024 * 1024 ? 'Choose an image no larger than 2 MB.' : '';
+    event.currentTarget.setCustomValidity(message);
+    setPhotoError(message);
+    if (message) return;
+    setPhotoPreview(URL.createObjectURL(file));
+  }
   return <div className="modal-backdrop-custom"><div className="modal-dialog modal-dialog-centered modal-lg"><div className="modal-content modal-soft"><ValidatedForm onSubmit={onSave} encType="multipart/form-data"><div className="modal-header"><div><span className="eyebrow">PET PROFILE</span><h2 className="modal-title fs-4">{editing ? `Edit ${pet.name}` : 'Add a pet'}</h2></div><button type="button" className="btn-close" onClick={onClose} /></div><div className="modal-body"><div className="row g-3">
-    <div className="col-md-6"><ValidatedField label="Name"><input className="form-control" name="name" defaultValue={pet.name} maxLength="80" required /></ValidatedField></div>
-    <div className="col-md-6"><ValidatedField label="Type"><select className="form-select" name="type" defaultValue={pet.type}>{['Dog','Cat','Rabbit','Bird','Other'].map((x) => <option key={x}>{x}</option>)}</select></ValidatedField></div>
-    <div className="col-md-6"><ValidatedField label="Breed"><input className="form-control" name="breed" defaultValue={pet.breed} maxLength="80" /></ValidatedField></div>
-    <div className="col-md-6"><ValidatedField label="Age in months"><input className="form-control" type="number" min="0" max="240" name="age_months" defaultValue={pet.age_months} required /></ValidatedField></div>
-    <div className="col-md-4"><ValidatedField label="Gender"><select className="form-select" name="gender" defaultValue={pet.gender}>{['Female','Male'].map((x) => <option key={x}>{x}</option>)}</select></ValidatedField></div>
-    <div className="col-md-4"><ValidatedField label="Size"><select className="form-select" name="size" defaultValue={pet.size}>{['Small','Medium','Large'].map((x) => <option key={x}>{x}</option>)}</select></ValidatedField></div>
-    <div className="col-md-4"><ValidatedField label="Availability"><select className="form-select" name="status" defaultValue={pet.status}>{['Available','Pending Adoption','Adopted'].map((x) => <option key={x}>{x}</option>)}</select></ValidatedField></div>
-    <div className="col-md-6"><ValidatedField label="Color"><input className="form-control" name="color" defaultValue={pet.color} maxLength="50" /></ValidatedField></div>
-    <div className="col-md-6"><ValidatedField label="Photo (JPG, PNG, WebP; max 2 MB)"><input className="form-control" type="file" name="photo" accept="image/jpeg,image/png,image/webp" /></ValidatedField></div>
-    <div className="col-12"><ValidatedField label="Description"><textarea className="form-control" name="description" rows="2" defaultValue={pet.description} /></ValidatedField></div><div className="col-12"><ValidatedField label="Health information"><textarea className="form-control" name="health_info" rows="2" defaultValue={pet.health_info} /></ValidatedField></div>
+    <div className="col-md-6"><ValidatedField label="Name"><input className="form-control" name="name" defaultValue={pet.name || ''} minLength="2" maxLength="80" required /></ValidatedField></div>
+    <div className="col-md-6"><ValidatedField label="Species"><select className="form-select" name="type" defaultValue={pet.type || 'Dog'} required>{['Dog','Cat','Rabbit','Bird','Other'].map((x) => <option key={x}>{x}</option>)}</select></ValidatedField></div>
+    <div className="col-md-6"><ValidatedField label="Breed (or Mixed Breed / Unknown)"><input className="form-control" name="breed" defaultValue={pet.breed || ''} maxLength="80" required /></ValidatedField></div>
+    <div className="col-md-6"><ValidatedField label="Age in months"><input className="form-control" type="number" min="0" max="240" name="age_months" defaultValue={pet.age_months ?? ''} required /></ValidatedField></div>
+    <div className="col-md-4"><ValidatedField label="Sex"><select className="form-select" name="gender" defaultValue={pet.gender || 'Unknown'} required>{['Male','Female','Unknown'].map((x) => <option key={x}>{x}</option>)}</select></ValidatedField></div>
+    <div className="col-md-4"><ValidatedField label="Size"><select className="form-select" name="size" defaultValue={pet.size || 'Medium'} required>{['Small','Medium','Large'].map((x) => <option key={x}>{x}</option>)}</select></ValidatedField></div>
+    <div className="col-md-4"><ValidatedField label="Adoption status"><select className="form-select" name="status" defaultValue={pet.status || 'Available'} required>{['Available','Pending Adoption','Adopted','Unavailable'].map((x) => <option key={x}>{x}</option>)}</select></ValidatedField></div>
+    {canAssignBranch && <div className="col-md-6"><ValidatedField label="Branch assignment"><select className="form-select" name="branch_id" defaultValue={pet.branch_id || ''} required><option value="">Choose an active branch</option>{branches.filter((branch) => branch.is_active !== false && branch.is_active !== 'f').map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select></ValidatedField></div>}
+    <div className="col-md-6"><ValidatedField label="Color (optional)"><input className="form-control" name="color" defaultValue={pet.color || ''} maxLength="50" /></ValidatedField></div>
+    <div className="col-md-6"><ValidatedField label={`Pet image${editing ? ' (optional to replace)' : ''} · JPEG, PNG, WebP · max 2 MB`} externalError={photoError}><input className="form-control" type="file" name="photo" accept="image/jpeg,image/png,image/webp" required={!editing && !pet.photo} onChange={(event) => {
+      handlePhotoChange(event);
+      if (!event.currentTarget.files?.length) {
+        event.currentTarget.setCustomValidity('');
+        setPhotoError('');
+      }
+    }} /></ValidatedField>{photoPreview && <img className="pet-form-preview mt-2" src={photoPreview} alt="Selected pet image preview" />}</div>
+    <div className="col-12"><ValidatedField label="Description"><textarea className="form-control" name="description" rows="3" minLength="10" maxLength="3000" defaultValue={pet.description || ''} required /></ValidatedField></div>
+    <div className="col-12"><ValidatedField label="Health information (enter Unknown / Not yet assessed if needed)"><textarea className="form-control" name="health_info" rows="2" minLength="3" maxLength="2000" defaultValue={pet.health_info || ''} required /></ValidatedField></div>
   </div></div><div className="modal-footer"><button type="button" className="btn btn-light rounded-pill px-4" onClick={onClose}>Cancel</button><button type="submit" className="btn btn-green rounded-pill px-4">{editing ? 'Save changes' : 'Create profile'}</button></div></ValidatedForm></div></div></div>;
 }
 
@@ -2383,14 +2496,104 @@ function ProfilePage({ profile, onSave, onPassword, onRequestEmailChange, busy, 
             <button className="btn btn-outline-green rounded-pill px-4">Update password</button>
           </ValidatedForm>
         </div>
-        <div className="role-card mt-3"><i className="bi bi-shield-check" /><span><strong>Account role</strong><small>{profile.role}</small></span></div>
+        <div className="role-card mt-3"><i className="bi bi-shield-check" /><span><strong>Account role</strong><small>{roleDisplayLabel(profile.role)}</small></span></div>
       </div>
     </div>
   </section>;
 }
 
-function UsersPage({ users, onUpdate }) {
-  return <section className="container page-section"><div className="page-title"><div><span className="eyebrow">SYSTEM ADMINISTRATION</span><h1>Account management</h1><p>Review registered accounts, roles, and access status.</p></div></div><div className="table-card"><div className="table-responsive"><table className="table align-middle mb-0"><thead><tr><th>Account</th><th>Role</th><th>Created</th><th>Access</th></tr></thead><tbody>{users.map((account) => <tr key={account.id}><td><strong>{account.full_name}</strong><small className="d-block text-muted">{account.email}{account.phone ? ` · ${account.phone}` : ''}</small></td><td><select className="form-select form-select-sm role-select" value={account.role} onChange={(e) => onUpdate(account, { role: e.target.value, is_active: account.is_active })}>{['adopter','staff','admin'].map((x) => <option key={x}>{x}</option>)}</select></td><td>{new Date(account.created_at).toLocaleDateString()}</td><td><button className={`btn btn-sm rounded-pill ${account.is_active ? 'btn-outline-danger' : 'btn-outline-success'}`} onClick={() => onUpdate(account, { role: account.role, is_active: !account.is_active })}>{account.is_active ? 'Deactivate' : 'Activate'}</button></td></tr>)}{!users.length && <tr><td colSpan="4"><EmptyState title="No accounts found" text="Registered accounts will be listed here." compact /></td></tr>}</tbody></table></div></div></section>;
+function roleDisplayLabel(role) {
+  return ({
+    adopter: 'Regular User',
+    staff: 'Staff',
+    investigator: 'Investigator',
+    branch_admin: 'Branch Admin',
+    admin: 'Super Admin',
+  })[role] || role || 'Unknown';
+}
+
+function UsersPage({ users, branches, role, onUpdate }) {
+  const isSuperAdmin = role === 'admin';
+  const [search, setSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState('');
+  const visibleUsers = users.filter((account) => {
+    const query = search.trim().toLowerCase();
+    const matchesSearch = !query ||
+      [account.full_name, account.email, account.role, account.branch_name]
+        .some((value) => String(value || '').toLowerCase().includes(query));
+    return matchesSearch && (!roleFilter || account.role === roleFilter);
+  });
+  return <section className="container page-section">
+    <div className="page-title"><div><span className="eyebrow">{isSuperAdmin ? 'SYSTEM ADMINISTRATION' : 'BRANCH WORKSPACE'}</span><h1>{isSuperAdmin ? 'Account management' : 'Branch staff'}</h1><p>{isSuperAdmin ? 'Assign staff, investigators, and branch administrators while controlling account access.' : 'Manage staff and investigators assigned to your branch.'}</p></div></div>
+    <div className="row g-2 mb-3">
+      <div className="col-md-8"><input className="form-control" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, email, role, or branch" aria-label="Search accounts" /></div>
+      <div className="col-md-4"><select className="form-select" value={roleFilter} onChange={(event) => setRoleFilter(event.target.value)} aria-label="Filter by role">
+        <option value="">All roles</option>
+        {(isSuperAdmin ? ['adopter','staff','investigator','branch_admin','admin'] : ['staff','investigator']).map((item) => <option key={item} value={item}>{roleDisplayLabel(item)}</option>)}
+      </select></div>
+    </div>
+    <div className="table-card"><div className="table-responsive"><table className="table align-middle mb-0">
+      <thead><tr><th>Account</th><th>Role</th><th>Branch assignment</th><th>Created</th><th>Access</th></tr></thead>
+      <tbody>{visibleUsers.map((account) => <tr key={account.id}>
+        <td><strong>{account.full_name}</strong><small className="d-block text-muted">{account.email}{account.phone ? ` · ${account.phone}` : ''}</small></td>
+        <td>{isSuperAdmin ? <select className="form-select form-select-sm role-select" value={account.role} onChange={(event) => {
+          const nextRole = event.target.value;
+          const firstActiveBranch = branches.find((branch) => branch.is_active !== false && branch.is_active !== 'f')?.id;
+          onUpdate(account, {
+            role: nextRole,
+            branch_id: ['staff','investigator','branch_admin'].includes(nextRole)
+              ? account.branch_id || firstActiveBranch || ''
+              : null,
+            is_active: account.is_active,
+          });
+        }}>{['adopter','staff','investigator','branch_admin','admin'].map((value) => <option key={value} value={value}>{roleDisplayLabel(value)}</option>)}</select> : <span>{roleDisplayLabel(account.role)}</span>}</td>
+        {isSuperAdmin ? <td><select className="form-select form-select-sm" aria-label={`Branch for ${account.full_name}`} value={account.branch_id || ''} onChange={(event) => onUpdate(account, {
+          role: account.role,
+          branch_id: event.target.value || null,
+          is_active: account.is_active,
+        })}><option value="">No branch</option>{branches.filter((branch) => branch.is_active !== false && branch.is_active !== 'f' || Number(branch.id) === Number(account.branch_id)).map((branch) => <option key={branch.id} value={branch.id}>{branch.name}{branch.is_active === false || branch.is_active === 'f' ? ' (Inactive)' : ''}</option>)}</select></td> : <td>{account.branch_name || 'Not assigned'}</td>}
+        <td>{new Date(account.created_at).toLocaleDateString()}</td>
+        <td><button className={`btn btn-sm rounded-pill ${account.is_active ? 'btn-outline-danger' : 'btn-outline-success'}`} onClick={() => onUpdate(account, { role: account.role, branch_id: account.branch_id || null, is_active: !account.is_active })}>{account.is_active ? 'Deactivate' : 'Activate'}</button></td>
+      </tr>)}{!visibleUsers.length && <tr><td colSpan={5}><EmptyState title={users.length ? 'No matching accounts' : isSuperAdmin ? 'No accounts found' : 'No branch staff assigned'} text={users.length ? 'Try another search or role filter.' : isSuperAdmin ? 'Registered accounts will be listed here.' : 'Assign staff or investigators to this branch from the system account management page.'} compact /></td></tr>}</tbody>
+    </table></div></div>
+  </section>;
+}
+
+function BranchesPage({ branches, busy, onSave, onUpdate }) {
+  const [editing, setEditing] = useState(false);
+  const [formKey, setFormKey] = useState(0);
+  function startEdit(branch = null) {
+    setEditing(branch || {});
+    setFormKey((key) => key + 1);
+  }
+  return <section className="container page-section">
+    <div className="page-title"><div><span className="eyebrow">SYSTEM ADMINISTRATION</span><h1>Branch management</h1><p>Manage shelter locations, branch access, and local workload from one shared system.</p></div><button className="btn btn-green rounded-pill px-4" type="button" onClick={() => startEdit()}><i className="bi bi-plus-lg me-2" />Add branch</button></div>
+    {editing !== false && <div className="form-card mb-4">
+      <div className="d-flex justify-content-between align-items-start gap-3"><div><h2>{editing?.id ? `Edit ${editing.name}` : 'Register a branch'}</h2><p className="text-muted">Branch IDs are generated automatically. Assign administrators and staff in Account management.</p></div><button className="btn-close" type="button" aria-label="Close branch form" onClick={() => setEditing(false)} /></div>
+      <ValidatedForm key={`${editing?.id || 'new'}-${formKey}`} onSubmit={async (event) => {
+        const saved = await onSave(event, editing);
+        if (saved) setEditing(false);
+      }}>
+        <div className="row g-3">
+          <div className="col-md-6"><ValidatedField label="Branch name"><input className="form-control" name="name" defaultValue={editing?.name || ''} required minLength="2" maxLength="120" /></ValidatedField></div>
+          <div className="col-md-6"><ValidatedField label="Email address"><input className="form-control" name="email" type="email" defaultValue={editing?.email || ''} required maxLength="150" /></ValidatedField></div>
+          <div className="col-md-8"><ValidatedField label="Branch address"><textarea className="form-control" name="address" defaultValue={editing?.address || ''} rows="2" required maxLength="500" /></ValidatedField></div>
+          <div className="col-md-4"><ValidatedField label="Contact number"><input className="form-control" name="phone" type="tel" defaultValue={editing?.phone || ''} required minLength="7" maxLength="30" pattern="[+0-9() .-]{7,30}" /></ValidatedField></div>
+          {editing?.id && <div className="col-md-4"><ValidatedField label="Branch status"><select className="form-select" name="is_active" defaultValue={String(editing.is_active)}><option value="true">Active</option><option value="false">Inactive</option></select></ValidatedField></div>}
+        </div>
+        <div className="d-flex justify-content-end gap-2 mt-3"><button type="button" className="btn btn-light rounded-pill px-4" onClick={() => setEditing(false)}>Cancel</button><button type="submit" className="btn btn-green rounded-pill px-4" disabled={busy}>{busy ? 'Saving…' : editing?.id ? 'Save changes' : 'Create branch'}</button></div>
+      </ValidatedForm>
+    </div>}
+    {!branches.length ? <EmptyState title="No branches registered" text="Create a branch to start assigning staff and shelter records." /> : <div className="row g-3">
+      {branches.map((branch) => <div className="col-lg-6" key={branch.id}><article className="branch-card">
+        <div className="d-flex justify-content-between align-items-start gap-3"><div><span className="eyebrow">BRANCH #{branch.id}</span><h2>{branch.name}</h2></div><span className={`status-badge ${branch.is_active ? 'badge-approved' : 'badge-rejected'}`}><span />{branch.is_active ? 'Active' : 'Inactive'}</span></div>
+        <p><i className="bi bi-geo-alt me-2" />{branch.address}</p><p><i className="bi bi-telephone me-2" />{branch.phone} · {branch.email}</p>
+        <p className="text-muted small mb-3">Administrator: {branch.administrator_name || 'Not assigned'} · Created {new Date(branch.created_at).toLocaleDateString()}</p>
+        <div className="row g-2 branch-metrics"><div className="col-4"><strong>{branch.pet_count}</strong><span>Pets</span></div><div className="col-4"><strong>{branch.application_count}</strong><span>Applications</span></div><div className="col-4"><strong>{branch.rehoming_count}</strong><span>Rehoming</span></div></div>
+        <div className="d-flex gap-2 mt-3"><button type="button" className="btn btn-sm btn-outline-green rounded-pill" onClick={() => startEdit(branch)}>Edit details</button><button type="button" className={`btn btn-sm rounded-pill ${branch.is_active ? 'btn-outline-danger' : 'btn-outline-success'}`} disabled={busy} onClick={() => onUpdate(branch, { is_active: !branch.is_active })}>{branch.is_active ? 'Deactivate' : 'Activate'}</button></div>
+      </article></div>)}
+    </div>}
+  </section>;
 }
 
 function ActivityPage({ activity, date, onDateChange, pagination, onPageChange }) {

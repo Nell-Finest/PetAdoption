@@ -2,6 +2,28 @@
 -- Run once after creating the pet_adoption database:
 -- psql -U postgres -d pet_adoption -f schema.sql
 
+CREATE TABLE branches (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(120) NOT NULL,
+    address VARCHAR(500) NOT NULL,
+    phone VARCHAR(30) NOT NULL,
+    email VARCHAR(150) NOT NULL,
+    administrator_id INTEGER,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    CONSTRAINT branches_name_not_empty CHECK (BTRIM(name) <> ''),
+    CONSTRAINT branches_address_not_empty CHECK (BTRIM(address) <> ''),
+    CONSTRAINT branches_phone_not_empty CHECK (BTRIM(phone) <> ''),
+    CONSTRAINT branches_email_valid CHECK (email ~* '^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$')
+);
+CREATE UNIQUE INDEX uq_branches_lower_name ON branches (LOWER(name));
+CREATE UNIQUE INDEX uq_branches_lower_email ON branches (LOWER(email));
+
+INSERT INTO branches (id, name, address, phone, email)
+VALUES (1, 'Main Branch', 'Address to be updated', '+10000000000', 'main-branch@petadopt.test');
+SELECT setval(pg_get_serial_sequence('branches', 'id'), (SELECT MAX(id) FROM branches));
+
 CREATE TABLE users (
     id            SERIAL PRIMARY KEY,
     full_name     VARCHAR(120) NOT NULL,
@@ -11,16 +33,24 @@ CREATE TABLE users (
     address       TEXT,
     terms_accepted BOOLEAN NOT NULL DEFAULT FALSE,
     terms_accepted_at TIMESTAMP,
-    role          VARCHAR(10) NOT NULL DEFAULT 'adopter'
-                  CHECK (role IN ('adopter','staff','admin')),
+    role          VARCHAR(20) NOT NULL DEFAULT 'adopter'
+                  CHECK (role IN ('adopter','staff','investigator','branch_admin','admin')),
+    branch_id     INTEGER REFERENCES branches(id) ON DELETE SET NULL,
     is_active     BOOLEAN NOT NULL DEFAULT TRUE,
     is_verified   BOOLEAN NOT NULL DEFAULT FALSE,
     email_verified_at TIMESTAMP,
     created_at    TIMESTAMP NOT NULL DEFAULT NOW(),
     CONSTRAINT users_terms_acceptance_check
-        CHECK (NOT terms_accepted OR terms_accepted_at IS NOT NULL)
+        CHECK (NOT terms_accepted OR terms_accepted_at IS NOT NULL),
+    CONSTRAINT users_branch_required_check
+        CHECK (role NOT IN ('staff','investigator','branch_admin') OR branch_id IS NOT NULL)
 );
+ALTER TABLE branches ADD CONSTRAINT branches_administrator_fk
+    FOREIGN KEY (administrator_id) REFERENCES users(id) ON DELETE SET NULL;
 CREATE INDEX idx_users_created_at ON users(created_at);
+CREATE INDEX idx_users_branch_role ON users(branch_id, role, is_active);
+CREATE UNIQUE INDEX uq_users_branch_admin ON users(branch_id)
+    WHERE role='branch_admin' AND branch_id IS NOT NULL;
 CREATE TABLE email_verifications (
     id                       BIGSERIAL PRIMARY KEY,
     user_id                  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -53,7 +83,7 @@ CREATE TABLE pets (
     type         VARCHAR(20) NOT NULL CHECK (type IN ('Dog','Cat','Rabbit','Bird','Other')),
     breed        VARCHAR(80),
     age_months   INTEGER NOT NULL CHECK (age_months >= 0),
-    gender       VARCHAR(10) NOT NULL CHECK (gender IN ('Male','Female')),
+    gender       VARCHAR(10) NOT NULL CHECK (gender IN ('Male','Female','Unknown')),
     size         VARCHAR(10) NOT NULL CHECK (size IN ('Small','Medium','Large')),
     color        VARCHAR(50),
     description  TEXT,
@@ -75,12 +105,14 @@ CREATE TABLE pets (
     deletion_reason_details TEXT,
     photo        VARCHAR(255),
     status       VARCHAR(20) NOT NULL DEFAULT 'Available'
-                 CHECK (status IN ('Available','Pending Adoption','Adopted')),
+                 CHECK (status IN ('Available','Pending Adoption','Adopted','Unavailable')),
     created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    branch_id    INTEGER NOT NULL DEFAULT 1 REFERENCES branches(id) ON DELETE RESTRICT,
     created_at   TIMESTAMP NOT NULL DEFAULT NOW(),
     updated_at   TIMESTAMP NOT NULL DEFAULT NOW()
 );
 CREATE INDEX idx_pets_status ON pets(status);
+CREATE INDEX idx_pets_branch_status ON pets(branch_id, status, deleted_at);
 CREATE INDEX idx_pets_type   ON pets(type);
 CREATE INDEX idx_pets_owner ON pets(submission_owner_id, created_at DESC);
 CREATE INDEX idx_pets_review ON pets(review_status, created_at DESC);
@@ -98,6 +130,7 @@ CREATE INDEX idx_pets_deleted_at ON pets(deleted_at, created_at DESC)
 CREATE TABLE pet_deletion_audit (
     id              SERIAL PRIMARY KEY,
     pet_id          INTEGER NOT NULL REFERENCES pets(id) ON DELETE RESTRICT,
+    branch_id       INTEGER REFERENCES branches(id) ON DELETE SET NULL,
     action          VARCHAR(12) NOT NULL CHECK (action IN ('deleted','restored')),
     actor_id        INTEGER REFERENCES users(id) ON DELETE SET NULL,
     actor_name      VARCHAR(120),
@@ -117,16 +150,19 @@ CREATE INDEX idx_pet_deletion_audit_pet ON pet_deletion_audit(pet_id, created_at
 CREATE TABLE pet_photos (
     id         SERIAL PRIMARY KEY,
     pet_id     INTEGER NOT NULL REFERENCES pets(id) ON DELETE CASCADE,
+    branch_id  INTEGER REFERENCES branches(id) ON DELETE SET NULL,
     photo      VARCHAR(255) NOT NULL,
     sort_order SMALLINT NOT NULL DEFAULT 0,
     created_at TIMESTAMP NOT NULL DEFAULT NOW(),
     UNIQUE (pet_id, photo)
 );
 CREATE INDEX idx_pet_photos_pet ON pet_photos(pet_id, sort_order, id);
+CREATE INDEX idx_pet_photos_branch ON pet_photos(branch_id, pet_id);
 
 CREATE TABLE pet_submission_history (
     id              SERIAL PRIMARY KEY,
     pet_id          INTEGER NOT NULL REFERENCES pets(id) ON DELETE CASCADE,
+    branch_id       INTEGER REFERENCES branches(id) ON DELETE SET NULL,
     from_status     VARCHAR(24),
     to_status       VARCHAR(24) NOT NULL
                     CHECK (to_status IN ('Pending','Needs More Information','Resubmitted for Review','Approved','Rejected')),
@@ -141,6 +177,7 @@ CREATE INDEX idx_pet_submission_history_created ON pet_submission_history(create
 CREATE TABLE pet_submission_attachments (
     id              SERIAL PRIMARY KEY,
     pet_id          INTEGER NOT NULL REFERENCES pets(id) ON DELETE CASCADE,
+    branch_id       INTEGER REFERENCES branches(id) ON DELETE SET NULL,
     history_id      INTEGER NOT NULL REFERENCES pet_submission_history(id) ON DELETE CASCADE,
     uploaded_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
     attachment_type VARCHAR(24) NOT NULL CHECK (attachment_type IN ('photo','supporting_document')),
@@ -158,10 +195,13 @@ CREATE TABLE pet_submission_attachments (
 );
 CREATE INDEX idx_pet_submission_attachments_history
     ON pet_submission_attachments(history_id, created_at, id);
+CREATE INDEX idx_submission_attachments_branch ON pet_submission_attachments(branch_id, pet_id);
 
 CREATE TABLE adoption_applications (
     id               SERIAL PRIMARY KEY,
     pet_id           INTEGER NOT NULL REFERENCES pets(id)  ON DELETE CASCADE,
+    branch_id        INTEGER REFERENCES branches(id) ON DELETE SET NULL,
+    preferred_branch_id INTEGER REFERENCES branches(id) ON DELETE SET NULL,
     adopter_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     applicant_full_name VARCHAR(120),
     applicant_age    SMALLINT CHECK (applicant_age BETWEEN 18 AND 120),
@@ -212,10 +252,12 @@ CREATE UNIQUE INDEX uq_approved_application_per_pet
 CREATE INDEX idx_adoption_applications_adopter ON adoption_applications(adopter_id, created_at DESC);
 CREATE INDEX idx_adoption_applications_status ON adoption_applications(status, created_at DESC);
 CREATE INDEX idx_adoption_applications_created ON adoption_applications(created_at);
+CREATE INDEX idx_applications_branch_status ON adoption_applications(branch_id, status, created_at DESC);
 
 CREATE TABLE adoption_documents (
     id             SERIAL PRIMARY KEY,
     application_id INTEGER NOT NULL REFERENCES adoption_applications(id) ON DELETE CASCADE,
+    branch_id      INTEGER REFERENCES branches(id) ON DELETE SET NULL,
     document_type  VARCHAR(30) NOT NULL
                    CHECK (document_type IN ('valid_id','proof_of_address','home_photo')),
     original_name  VARCHAR(255) NOT NULL,
@@ -230,6 +272,7 @@ CREATE TABLE adoption_documents (
 CREATE TABLE adoption_status_history (
     id             SERIAL PRIMARY KEY,
     application_id INTEGER NOT NULL REFERENCES adoption_applications(id) ON DELETE CASCADE,
+    branch_id      INTEGER REFERENCES branches(id) ON DELETE SET NULL,
     from_status    VARCHAR(20),
     to_status      VARCHAR(20) NOT NULL
                    CHECK (to_status IN ('Pending','Under Review','For Interview','Approved','Rejected','Completed')),
@@ -240,10 +283,12 @@ CREATE TABLE adoption_status_history (
 );
 CREATE INDEX idx_adoption_status_history_application ON adoption_status_history(application_id, created_at);
 CREATE INDEX idx_adoption_status_history_created ON adoption_status_history(created_at, changed_by);
+CREATE INDEX idx_adoption_status_history_branch ON adoption_status_history(branch_id, application_id, created_at);
 
 CREATE TABLE adoption_interviews (
     id             SERIAL PRIMARY KEY,
     application_id INTEGER NOT NULL REFERENCES adoption_applications(id) ON DELETE CASCADE,
+    branch_id      INTEGER REFERENCES branches(id) ON DELETE SET NULL,
     scheduled_at   TIMESTAMP NOT NULL,
     assessment     TEXT NOT NULL DEFAULT '',
     interview_status VARCHAR(20) NOT NULL DEFAULT 'Scheduled'
@@ -253,10 +298,12 @@ CREATE TABLE adoption_interviews (
     updated_at     TIMESTAMP NOT NULL DEFAULT NOW()
 );
 CREATE INDEX idx_adoption_interviews_application ON adoption_interviews(application_id, scheduled_at);
+CREATE INDEX idx_adoption_interviews_branch ON adoption_interviews(branch_id, application_id, scheduled_at);
 
 CREATE TABLE pet_health_records (
     id            SERIAL PRIMARY KEY,
     pet_id        INTEGER NOT NULL REFERENCES pets(id) ON DELETE CASCADE,
+    branch_id     INTEGER REFERENCES branches(id) ON DELETE SET NULL,
     record_type   VARCHAR(20) NOT NULL
                   CHECK (record_type IN ('Vaccination','Medical','Checkup','Treatment')),
     title         VARCHAR(120) NOT NULL,
@@ -272,18 +319,21 @@ CREATE INDEX idx_health_pet ON pet_health_records(pet_id);
 CREATE TABLE adoption_history (
     id             SERIAL PRIMARY KEY,
     pet_id         INTEGER NOT NULL REFERENCES pets(id)  ON DELETE CASCADE,
+    branch_id      INTEGER REFERENCES branches(id) ON DELETE SET NULL,
     adopter_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     application_id INTEGER NOT NULL UNIQUE REFERENCES adoption_applications(id) ON DELETE CASCADE,
     approved_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
     adoption_date  DATE NOT NULL DEFAULT CURRENT_DATE
 );
 CREATE INDEX idx_adoption_history_date ON adoption_history(adoption_date, pet_id);
+CREATE INDEX idx_adoption_history_branch_date ON adoption_history(branch_id, adoption_date DESC);
 
 CREATE TABLE notifications (
     id             SERIAL PRIMARY KEY,
     user_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     application_id INTEGER REFERENCES adoption_applications(id) ON DELETE CASCADE,
     pet_id         INTEGER NOT NULL REFERENCES pets(id) ON DELETE CASCADE,
+    branch_id      INTEGER REFERENCES branches(id) ON DELETE SET NULL,
     event_type     VARCHAR(40) NOT NULL DEFAULT 'adoption_application',
     title          VARCHAR(120) NOT NULL DEFAULT 'Adoption update',
     message        VARCHAR(240) NOT NULL,
@@ -293,6 +343,7 @@ CREATE TABLE notifications (
 );
 CREATE INDEX idx_notifications_user_unread ON notifications(user_id, read_at, created_at DESC);
 CREATE INDEX idx_notifications_created ON notifications(created_at);
+CREATE INDEX idx_notifications_branch ON notifications(branch_id, created_at DESC);
 CREATE UNIQUE INDEX uq_notifications_user_dedupe
     ON notifications(user_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
 
@@ -300,8 +351,10 @@ CREATE UNIQUE INDEX uq_notifications_user_dedupe
 CREATE TABLE activity_logs (
     id         SERIAL PRIMARY KEY,
     user_id    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    branch_id  INTEGER REFERENCES branches(id) ON DELETE SET NULL,
     action     VARCHAR(60) NOT NULL,
     details    TEXT,
     created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
 CREATE INDEX idx_activity_logs_created ON activity_logs(created_at, user_id);
+CREATE INDEX idx_activity_logs_branch ON activity_logs(branch_id, created_at DESC);

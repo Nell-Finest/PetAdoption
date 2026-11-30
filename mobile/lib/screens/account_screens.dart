@@ -912,6 +912,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final _newEmail = TextEditingController();
   final _currentPassword = TextEditingController();
   final _newPassword = TextEditingController();
+  bool _currentPasswordObscure = true;
+  bool _newPasswordObscure = true;
   bool _saving = false;
   String? _error;
   String? _notice;
@@ -1130,17 +1132,44 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 const SizedBox(height: 12),
                 TextField(
                   controller: _currentPassword,
-                  obscureText: true,
-                  decoration: const InputDecoration(
+                  obscureText: _currentPasswordObscure,
+                  decoration: InputDecoration(
                     labelText: 'Current password',
+                    suffixIcon: IconButton(
+                      tooltip: _currentPasswordObscure
+                          ? 'Show password'
+                          : 'Hide password',
+                      onPressed: () => setState(
+                        () => _currentPasswordObscure =
+                            !_currentPasswordObscure,
+                      ),
+                      icon: Icon(
+                        _currentPasswordObscure
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                      ),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: _newPassword,
-                  obscureText: true,
-                  decoration: const InputDecoration(
+                  obscureText: _newPasswordObscure,
+                  decoration: InputDecoration(
                     labelText: 'New password (at least 8 characters)',
+                    suffixIcon: IconButton(
+                      tooltip: _newPasswordObscure
+                          ? 'Show password'
+                          : 'Hide password',
+                      onPressed: () => setState(
+                        () => _newPasswordObscure = !_newPasswordObscure,
+                      ),
+                      icon: Icon(
+                        _newPasswordObscure
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                      ),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 12),
