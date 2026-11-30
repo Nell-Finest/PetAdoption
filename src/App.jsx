@@ -1,8 +1,12 @@
-import { cloneElement, createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { cloneElement, createContext, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal } from 'bootstrap';
 import AnalyticsDashboard from './AnalyticsDashboard.jsx';
 import { API_URL, api, photoUrl, setCsrfToken } from './api.js';
 import { downloadApplicationPdf, downloadRehomingPdf } from './pdfDocuments.js';
+
+const BranchLocationPicker = lazy(() => import('./BranchMaps.jsx').then((module) => ({ default: module.BranchLocationPicker })));
+const BranchMapDashboard = lazy(() => import('./BranchMaps.jsx').then((module) => ({ default: module.BranchMapDashboard })));
+const BranchDirections = lazy(() => import('./BranchMaps.jsx').then((module) => ({ default: module.BranchDirections })));
 
 const fallbackPhoto = 'https://images.unsplash.com/photo-1552053831-71594a27632d?auto=format&fit=crop&w=900&q=85';
 const blankPet = { name: '', type: 'Dog', breed: '', age_months: '3', gender: 'Female', size: 'Small', color: '', description: '', health_info: '', status: 'Available' };
@@ -34,6 +38,21 @@ function findPageSize() {
   if (width >= 992) return 12;
   if (width >= 576) return 6;
   return 4;
+}
+
+function branchDirectionsMatch(pathname = window.location.pathname) {
+  const match = pathname.match(/^(.*)\/branch-directions\/(\d+)\/?$/);
+  return match ? { basePath: match[1], branchId: match[2] } : null;
+}
+
+function applicationBasePath(pathname = window.location.pathname) {
+  const directions = branchDirectionsMatch(pathname);
+  if (directions) return directions.basePath;
+  return pathname.replace(/\/+$/, '');
+}
+
+function branchDirectionsPath(branchId) {
+  return `${applicationBasePath()}/branch-directions/${branchId}`;
 }
 
 function getFieldError(field) {
@@ -310,12 +329,14 @@ function PhoneFields({ phone = '', label = 'Phone number (optional)', required =
 }
 
 function App() {
+  const initialDirections = branchDirectionsMatch();
   const [user, setUser] = useState(null);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const accountMenuRef = useRef(null);
   const noticeTimer = useRef(null);
   const applicationDetailRequest = useRef(0);
   const petsRequest = useRef(0);
+  const selectedPetRestore = useRef(null);
   const petPageSize = useRef(findPageSize());
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState(
     () => window.localStorage.getItem(pendingVerificationEmailKey) || '',
@@ -327,8 +348,9 @@ function App() {
     () => Number(window.localStorage.getItem(verificationCooldownKey)) || 0,
   );
   const [page, setPage] = useState(
-    () => window.localStorage.getItem(pendingVerificationEmailKey) ? 'verify-email' : 'home',
+    () => initialDirections ? 'branch-directions' : window.localStorage.getItem(pendingVerificationEmailKey) ? 'verify-email' : 'home',
   );
+  const [directionsBranchId, setDirectionsBranchId] = useState(() => initialDirections?.branchId || '');
   const [notice, setNotice] = useState(null);
   const [inlineError, setInlineError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -360,6 +382,7 @@ function App() {
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [users, setUsers] = useState([]);
   const [branches, setBranches] = useState([]);
+  const [branchesLoaded, setBranchesLoaded] = useState(false);
   const [branchFormBusy, setBranchFormBusy] = useState(false);
   const [activity, setActivity] = useState([]);
   const [activityDate, setActivityDate] = useState('');
@@ -371,7 +394,7 @@ function App() {
   const [deletionAudit, setDeletionAudit] = useState([]);
   const [reviewTab, setReviewTab] = useState('queue');
   const [notifications, setNotifications] = useState([]);
-  const [filters, setFilters] = useState({ search: '', type: '', age: '', size: '', status: '', sort: 'newest' });
+  const [filters, setFilters] = useState({ search: '', type: '', age: '', size: '', status: '', sort: 'newest', branch_id: '' });
   const [petModal, setPetModal] = useState(null);
   const [healthRecords, setHealthRecords] = useState([]);
   const [healthPet, setHealthPet] = useState(null);
@@ -427,6 +450,31 @@ function App() {
     const result = await api('branches');
     setBranches(result.branches || []);
     return result.branches || [];
+  }
+
+  function openBranchDirections(branchOrId) {
+    const branchId = Number(typeof branchOrId === 'object' ? branchOrId?.id : branchOrId);
+    if (!Number.isSafeInteger(branchId) || branchId <= 0) return;
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    window.history.replaceState({
+      petAdoptionPage: page,
+      petAdoptionSelectedPet: selectedPet,
+    }, '', currentUrl);
+    window.history.pushState({ petAdoptionDirections: true }, '', branchDirectionsPath(branchId));
+    setDirectionsBranchId(String(branchId));
+    setSelectedPet(null);
+    setPage('branch-directions');
+  }
+
+  function returnFromDirections() {
+    if (window.history.state?.petAdoptionDirections) {
+      window.history.back();
+      return;
+    }
+    window.history.replaceState({}, '', `${applicationBasePath() || ''}/`);
+    setDirectionsBranchId('');
+    setSelectedPet(null);
+    setPage('home');
   }
 
   async function loadApplications(params = {}) {
@@ -542,7 +590,30 @@ function App() {
   }, []);
 
   useEffect(() => {
-    loadBranches().catch((error) => notifyError(error));
+    let active = true;
+    loadBranches()
+      .catch((error) => notifyError(error))
+      .finally(() => { if (active) setBranchesLoaded(true); });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = (event) => {
+      const directions = branchDirectionsMatch();
+      if (directions) {
+        setDirectionsBranchId(directions.branchId);
+        setSelectedPet(null);
+        setPage('branch-directions');
+        return;
+      }
+      const restoredPet = event.state?.petAdoptionSelectedPet || null;
+      selectedPetRestore.current = restoredPet;
+      setSelectedPet(restoredPet);
+      setDirectionsBranchId('');
+      setPage(event.state?.petAdoptionPage || 'home');
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
   useEffect(() => {
@@ -563,7 +634,17 @@ function App() {
   }, [user]);
 
   useEffect(() => {
-    setSelectedPet(null);
+    if (selectedPetRestore.current) {
+      setSelectedPet(selectedPetRestore.current);
+      selectedPetRestore.current = null;
+    } else {
+      setSelectedPet(null);
+    }
+    if (page !== 'branch-directions') {
+      setDirectionsBranchId('');
+      const directions = branchDirectionsMatch();
+      if (directions) window.history.replaceState({}, '', `${directions.basePath || ''}/`);
+    }
   }, [page]);
 
   useEffect(() => {
@@ -1149,6 +1230,7 @@ function App() {
   }
 
   const pendingCount = useMemo(() => applications.filter((app) => ['Pending', 'Under Review', 'For Interview'].includes(app.status)).length, [applications]);
+  const directionsBranch = branches.find((branch) => Number(branch.id) === Number(directionsBranchId));
 
   return (
     <>
@@ -1193,10 +1275,12 @@ function App() {
 
       <main className={page === 'pets' && !selectedPet ? 'find-main' : undefined}>
         {inlineError && !applicationDetail && <div className="container inline-page-error"><div className="alert alert-danger d-flex align-items-start justify-content-between gap-3 mb-0" role="alert"><span>{inlineError}</span><button type="button" className="btn-close" onClick={() => setInlineError('')} aria-label="Dismiss error" /></div></div>}
-        {selectedPet ? <PetDetails pet={selectedPet} user={user} branches={branches} onBack={() => setSelectedPet(null)} onApply={submitApplication} applicationSubmitting={applicationSubmitting} onLogin={() => { setSelectedPet(null); setPage('login'); }} /> : (
+        {page === 'branch-directions' ? branchesLoaded ? <Suspense fallback={<div className="container page-section"><div className="branch-map-loading" role="status">Loading directions map…</div></div>}>
+          <BranchDirections branch={directionsBranch} onBack={returnFromDirections} />
+        </Suspense> : <div className="container page-section"><div className="branch-map-loading" role="status">Loading branch details…</div></div> : selectedPet ? <PetDetails pet={selectedPet} user={user} branches={branches} onBack={() => setSelectedPet(null)} onApply={submitApplication} applicationSubmitting={applicationSubmitting} onLogin={() => { setSelectedPet(null); setPage('login'); }} onGetDirections={openBranchDirections} /> : (
           <>
             {page === 'home' && <Home pets={pets} onBrowse={() => setPage('pets')} onSelect={openPet} />}
-            {page === 'pets' && <PetListing pets={pets} filters={filters} onFiltersChange={updatePetFilters} pagination={petPagination} loading={petsLoading} onPageChange={setPetPage} onSelect={openPet} />}
+            {page === 'pets' && <PetListing pets={pets} branches={branches} filters={filters} onFiltersChange={updatePetFilters} pagination={petPagination} loading={petsLoading} onPageChange={setPetPage} onSelect={openPet} />}
             {['login', 'register'].includes(page) && <AuthPage mode={page} busy={busy} onSubmit={submitAuth} onSwitch={setPage} onVerifyEmail={startVerificationForEmail} />}
             {page === 'verify-email' && <EmailVerificationPage email={pendingVerificationEmail} purpose={verificationPurpose} busy={busy} cooldownUntil={verificationCooldownUntil} onVerify={verifyEmail} onResend={() => resendVerification()} onBack={returnToVerificationSource} />}
             {page === 'dashboard' && user && <Dashboard user={user} stats={stats} applications={applications} history={history} ownerPets={ownerPets} onReview={reviewApplication} onView={viewApplication} onNavigate={setPage} onEditPet={setOwnerPetModal} onRespondPet={(pet) => setOwnerPetModal({ ...pet, responseMode: true })} onSelectPet={async (id) => { const pet = pets.find((item) => Number(item.id) === Number(id)) || { id }; openPet(pet); }} />}
@@ -1208,7 +1292,7 @@ function App() {
             {page === 'deleted-pets' && user?.role === 'admin' && <DeletedPetsPage pets={deletedPets} audit={deletionAudit} restoreBusyId={restoreBusyId} onRestore={restorePet} />}
             {page === 'profile' && user && <ProfilePage profile={profile || user} onSave={saveProfile} onPassword={savePassword} onRequestEmailChange={startEmailChange} busy={busy} pendingEmail={verificationPurpose === 'email_change' ? pendingVerificationEmail : ''} onResumeEmailChange={() => setPage('verify-email')} />}
             {page === 'users' && ['admin','branch_admin'].includes(user?.role) && <UsersPage users={users} branches={branches} role={user.role} onUpdate={updateUser} />}
-            {page === 'branches' && user?.role === 'admin' && <BranchesPage branches={branches} busy={branchFormBusy} onSave={saveBranch} onUpdate={updateBranch} />}
+            {page === 'branches' && user?.role === 'admin' && <BranchesPage branches={branches} busy={branchFormBusy} onSave={saveBranch} onUpdate={updateBranch} onGetDirections={openBranchDirections} />}
             {page === 'activity' && ['admin','branch_admin'].includes(user?.role) && <ActivityPage activity={activity} date={activityDate} onDateChange={(date) => { setActivityDate(date); setActivityPage(1); }} pagination={activityPagination} onPageChange={setActivityPage} />}
             {page === 'analytics' && user?.role === 'admin' && <AnalyticsDashboard analytics={analytics} filters={analyticsFilters} onApplyFilters={setAnalyticsFilters} loading={analyticsLoading} onNavigate={setPage} />}
           </>
@@ -1275,7 +1359,7 @@ function PetCard({ pet, onClick }) {
   </article>;
 }
 
-function PetListing({ pets, filters, onFiltersChange, pagination, loading, onPageChange, onSelect }) {
+function PetListing({ pets, branches, filters, onFiltersChange, pagination, loading, onPageChange, onSelect }) {
   const update = (key, value) => onFiltersChange((current) => ({ [key]: value }));
   const total = Number(pagination.total) || 0;
   const page = Number(pagination.page) || 1;
@@ -1293,13 +1377,14 @@ function PetListing({ pets, filters, onFiltersChange, pagination, loading, onPag
   return <section className="page-section container find-listing">
     <div className="page-title"><div><span className="eyebrow">THEY'RE WAITING FOR YOU</span><h1>Find your new best friend</h1><p>Filter by what matters to you, then meet the pets who match.</p></div><div className="listing-count"><strong>{total}</strong><span>little hearts<br />looking for home</span></div></div>
     <div className="filter-panel row g-3 align-items-end">
-      <div className="col-12 col-md-3"><label className="form-label">Search</label><div className="input-icon"><i className="bi bi-search" /><input className="form-control" value={filters.search} onChange={(e) => update('search', e.target.value)} placeholder="Name or breed" /></div></div>
+      <div className="col-12 col-md-2"><label className="form-label">Search</label><div className="input-icon"><i className="bi bi-search" /><input className="form-control" value={filters.search} onChange={(e) => update('search', e.target.value)} placeholder="Name or breed" /></div></div>
       <div className="col-6 col-md-2"><label className="form-label">Pet type</label><select className="form-select" value={filters.type} onChange={(e) => update('type', e.target.value)}><option value="">All pets</option>{['Dog','Cat','Rabbit','Bird','Other'].map((x) => <option key={x}>{x}</option>)}</select></div>
-      <div className="col-6 col-md-2"><label className="form-label">Age</label><select className="form-select" value={filters.age} onChange={(e) => update('age', e.target.value)}><option value="">Any age</option><option value="young">Under 1 year</option><option value="adult">1–6 years</option><option value="senior">7+ years</option></select></div>
+      <div className="col-6 col-md-1"><label className="form-label">Age</label><select className="form-select" value={filters.age} onChange={(e) => update('age', e.target.value)}><option value="">Any age</option><option value="young">Under 1 year</option><option value="adult">1–6 years</option><option value="senior">7+ years</option></select></div>
       <div className="col-6 col-md-1"><label className="form-label">Size</label><select className="form-select" value={filters.size} onChange={(e) => update('size', e.target.value)}><option value="">Any</option>{['Small','Medium','Large'].map((x) => <option key={x}>{x}</option>)}</select></div>
       <div className="col-6 col-md-2"><label className="form-label">Availability</label><select className="form-select" value={filters.status} onChange={(e) => update('status', e.target.value)}><option value="">Available</option><option value="all">All statuses</option><option>Pending Adoption</option><option>Adopted</option></select></div>
+      <div className="col-6 col-md-2"><label className="form-label">Branch location</label><select className="form-select" value={filters.branch_id || ''} onChange={(e) => update('branch_id', e.target.value)}><option value="">All branches</option>{branches.filter((branch) => branch.is_active !== false && branch.is_active !== 'f').map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select></div>
       <div className="col-6 col-md-1"><label className="form-label">Sort</label><select className="form-select" value={filters.sort || 'newest'} onChange={(e) => update('sort', e.target.value)}><option value="newest">Newest</option><option value="name">Name</option><option value="youngest">Youngest</option></select></div>
-      <div className="col-6 col-md-1"><label className="form-label visually-hidden">Clear filters</label><button className="btn btn-light w-100" title="Clear filters" aria-label="Clear filters" onClick={() => onFiltersChange({ search: '', type: '', age: '', size: '', status: '', sort: 'newest' })}><i className="bi bi-arrow-counterclockwise" /></button></div>
+      <div className="col-6 col-md-1"><label className="form-label visually-hidden">Clear filters</label><button className="btn btn-light w-100" title="Clear filters" aria-label="Clear filters" onClick={() => onFiltersChange({ search: '', type: '', age: '', size: '', status: '', sort: 'newest', branch_id: '' })}><i className="bi bi-arrow-counterclockwise" /></button></div>
     </div>
     <div className="find-results" aria-live="polite">
       {loading && <div className="find-loading"><span className="spinner-border spinner-border-sm" role="status" /><span>Loading pets…</span></div>}
@@ -1319,8 +1404,10 @@ function PetListing({ pets, filters, onFiltersChange, pagination, loading, onPag
   </section>;
 }
 
-function PetDetails({ pet, user, branches, onBack, onApply, applicationSubmitting, onLogin }) {
+function PetDetails({ pet, user, branches, onBack, onApply, applicationSubmitting, onLogin, onGetDirections }) {
   const photos = pet.photos?.length ? pet.photos : pet.photo ? [pet.photo] : [];
+  const hasBranchCoordinates = pet.branch_latitude !== null && pet.branch_latitude !== undefined &&
+    pet.branch_longitude !== null && pet.branch_longitude !== undefined;
   const [activePhoto, setActivePhoto] = useState(photos[0] || '');
   useEffect(() => setActivePhoto(photos[0] || ''), [pet.id]);
   return <section className="container detail-section">
@@ -1328,6 +1415,7 @@ function PetDetails({ pet, user, branches, onBack, onApply, applicationSubmittin
     <div className="row g-5">
       <div className="col-lg-6"><div className="detail-photo"><img src={photoUrl(activePhoto || pet.photo) || fallbackPhoto} alt={pet.name} /><span className={`status-label ${pet.status === 'Available' ? 'status-available' : ''}`}>{pet.status}</span></div>{photos.length > 1 && <div className="pet-photo-gallery">{photos.map((photo, index) => <button type="button" className={photo === activePhoto ? 'active' : ''} key={photo} onClick={() => setActivePhoto(photo)} aria-label={`View photo ${index + 1} of ${pet.name}`}><img src={photoUrl(photo)} alt="" /></button>)}</div>}</div>
       <div className="col-lg-6 detail-copy"><span className="eyebrow">A NEW FRIEND AWAITS</span><h1>{pet.name}<span className="gender-chip ms-3">{pet.gender === 'Female' ? '♀' : pet.gender === 'Male' ? '♂' : '?'}</span></h1><p className="detail-subtitle">{pet.breed || pet.type} · {pet.color || 'One of a kind'}</p><p className="detail-subtitle"><i className="bi bi-geo-alt me-1" />{pet.branch_name || 'Shelter branch'}</p>
+        <div className="branch-pet-location"><p className="mb-1">{pet.branch_map_address || pet.branch_address || 'Branch address not provided'}</p>{pet.branch_phone && <p className="mb-2"><i className="bi bi-telephone me-1" />{pet.branch_phone}</p>}{hasBranchCoordinates ? <button className="btn btn-sm btn-outline-green rounded-pill" type="button" onClick={() => onGetDirections(pet.branch_id)}><i className="bi bi-sign-turn-right me-1" />Get directions</button> : <small className="text-muted">Directions are not available for this branch yet.</small>}</div>
         <div className="pet-facts"><div><i className="bi bi-cake2" /><span>AGE<strong>{ageLabel(pet.age_months)}</strong></span></div><div><i className="bi bi-rulers" /><span>SIZE<strong>{pet.size}</strong></span></div><div><i className="bi bi-gender-ambiguous" /><span>GENDER<strong>{pet.gender}</strong></span></div></div>
         <h3 className="detail-heading">A little about {pet.name}</h3><p className="detail-paragraph">{pet.description || `${pet.name} is looking forward to meeting a loving family.`}</p>
         <h3 className="detail-heading">Health & care</h3><p className="detail-paragraph">{pet.health_info || 'Our shelter team can share more about this pet’s health and care needs.'}</p>{pet.vaccination_status && <p className="detail-paragraph mb-1">Vaccination: {pet.vaccination_status === 'Yes' ? 'Vaccinated' : pet.vaccination_status === 'No' ? 'Not vaccinated' : 'Unknown'}</p>}{pet.neutered_status && <p className="detail-paragraph">Neutered / spayed: {pet.neutered_status}</p>}
@@ -2559,11 +2647,30 @@ function UsersPage({ users, branches, role, onUpdate }) {
   </section>;
 }
 
-function BranchesPage({ branches, busy, onSave, onUpdate }) {
+function hasValidBranchLocation(location) {
+  const latitude = Number(location?.latitude);
+  const longitude = Number(location?.longitude);
+  return location?.latitude !== '' && location?.latitude !== null && location?.latitude !== undefined &&
+    location?.longitude !== '' && location?.longitude !== null && location?.longitude !== undefined &&
+    Number.isFinite(latitude) && Number.isFinite(longitude) &&
+    latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180 &&
+    Boolean(location?.map_address?.trim());
+}
+
+function BranchesPage({ branches, busy, onSave, onUpdate, onGetDirections }) {
   const [editing, setEditing] = useState(false);
   const [formKey, setFormKey] = useState(0);
+  const [locationAttempted, setLocationAttempted] = useState(false);
   function startEdit(branch = null) {
-    setEditing(branch || {});
+    setLocationAttempted(false);
+    setEditing({
+      ...(branch || {}),
+      address: branch?.address || '',
+      latitude: branch?.latitude ?? '',
+      longitude: branch?.longitude ?? '',
+      map_address: branch?.map_address || '',
+      place_id: branch?.place_id || '',
+    });
     setFormKey((key) => key + 1);
   }
   return <section className="container page-section">
@@ -2571,26 +2678,42 @@ function BranchesPage({ branches, busy, onSave, onUpdate }) {
     {editing !== false && <div className="form-card mb-4">
       <div className="d-flex justify-content-between align-items-start gap-3"><div><h2>{editing?.id ? `Edit ${editing.name}` : 'Register a branch'}</h2><p className="text-muted">Branch IDs are generated automatically. Assign administrators and staff in Account management.</p></div><button className="btn-close" type="button" aria-label="Close branch form" onClick={() => setEditing(false)} /></div>
       <ValidatedForm key={`${editing?.id || 'new'}-${formKey}`} onSubmit={async (event) => {
+        setLocationAttempted(true);
+        if (!hasValidBranchLocation(editing)) return;
         const saved = await onSave(event, editing);
         if (saved) setEditing(false);
       }}>
         <div className="row g-3">
           <div className="col-md-6"><ValidatedField label="Branch name"><input className="form-control" name="name" defaultValue={editing?.name || ''} required minLength="2" maxLength="120" /></ValidatedField></div>
           <div className="col-md-6"><ValidatedField label="Email address"><input className="form-control" name="email" type="email" defaultValue={editing?.email || ''} required maxLength="150" /></ValidatedField></div>
-          <div className="col-md-8"><ValidatedField label="Branch address"><textarea className="form-control" name="address" defaultValue={editing?.address || ''} rows="2" required maxLength="500" /></ValidatedField></div>
+          <div className="col-md-8"><ValidatedField label="Branch address"><textarea className="form-control" name="address" value={editing?.address || ''} onChange={(event) => setEditing((current) => ({ ...current, address: event.target.value }))} rows="2" required maxLength="500" /></ValidatedField></div>
           <div className="col-md-4"><ValidatedField label="Contact number"><input className="form-control" name="phone" type="tel" defaultValue={editing?.phone || ''} required minLength="7" maxLength="30" pattern="[+0-9() .-]{7,30}" /></ValidatedField></div>
           {editing?.id && <div className="col-md-4"><ValidatedField label="Branch status"><select className="form-select" name="is_active" defaultValue={String(editing.is_active)}><option value="true">Active</option><option value="false">Inactive</option></select></ValidatedField></div>}
+          <div className="col-12">
+            <label className="form-label">Branch location <span className="text-danger">*</span></label>
+            <Suspense fallback={<div className="branch-map-loading" role="status">Loading location picker…</div>}>
+              <BranchLocationPicker value={editing} onChange={(location) => setEditing((current) => ({ ...current, ...location }))} />
+            </Suspense>
+            <div className="mt-3"><ValidatedField label="Selected map address" externalError={locationAttempted && !hasValidBranchLocation(editing) ? 'Choose a location on the map or search for an address before saving.' : ''}><input className="form-control" name="map_address" value={editing?.map_address || ''} readOnly placeholder="Search or click the map to select a location" /></ValidatedField></div>
+            <input type="hidden" name="latitude" value={editing?.latitude ?? ''} readOnly />
+            <input type="hidden" name="longitude" value={editing?.longitude ?? ''} readOnly />
+            <input type="hidden" name="place_id" value={editing?.place_id || ''} readOnly />
+            <input type="hidden" name="administrator_id" value={editing?.administrator_id || ''} readOnly />
+          </div>
         </div>
         <div className="d-flex justify-content-end gap-2 mt-3"><button type="button" className="btn btn-light rounded-pill px-4" onClick={() => setEditing(false)}>Cancel</button><button type="submit" className="btn btn-green rounded-pill px-4" disabled={busy}>{busy ? 'Saving…' : editing?.id ? 'Save changes' : 'Create branch'}</button></div>
       </ValidatedForm>
     </div>}
+    <Suspense fallback={<div className="branch-map-loading" role="status">Loading branch map…</div>}>
+      <BranchMapDashboard branches={branches} onOpenBranch={startEdit} onGetDirections={onGetDirections} />
+    </Suspense>
     {!branches.length ? <EmptyState title="No branches registered" text="Create a branch to start assigning staff and shelter records." /> : <div className="row g-3">
       {branches.map((branch) => <div className="col-lg-6" key={branch.id}><article className="branch-card">
         <div className="d-flex justify-content-between align-items-start gap-3"><div><span className="eyebrow">BRANCH #{branch.id}</span><h2>{branch.name}</h2></div><span className={`status-badge ${branch.is_active ? 'badge-approved' : 'badge-rejected'}`}><span />{branch.is_active ? 'Active' : 'Inactive'}</span></div>
         <p><i className="bi bi-geo-alt me-2" />{branch.address}</p><p><i className="bi bi-telephone me-2" />{branch.phone} · {branch.email}</p>
         <p className="text-muted small mb-3">Administrator: {branch.administrator_name || 'Not assigned'} · Created {new Date(branch.created_at).toLocaleDateString()}</p>
         <div className="row g-2 branch-metrics"><div className="col-4"><strong>{branch.pet_count}</strong><span>Pets</span></div><div className="col-4"><strong>{branch.application_count}</strong><span>Applications</span></div><div className="col-4"><strong>{branch.rehoming_count}</strong><span>Rehoming</span></div></div>
-        <div className="d-flex gap-2 mt-3"><button type="button" className="btn btn-sm btn-outline-green rounded-pill" onClick={() => startEdit(branch)}>Edit details</button><button type="button" className={`btn btn-sm rounded-pill ${branch.is_active ? 'btn-outline-danger' : 'btn-outline-success'}`} disabled={busy} onClick={() => onUpdate(branch, { is_active: !branch.is_active })}>{branch.is_active ? 'Deactivate' : 'Activate'}</button></div>
+        <div className="d-flex flex-wrap gap-2 mt-3"><button type="button" className="btn btn-sm btn-outline-green rounded-pill" onClick={() => startEdit(branch)}>Edit details</button><button type="button" className="btn btn-sm btn-outline-green rounded-pill" disabled={branch.latitude === null || branch.latitude === undefined || branch.longitude === null || branch.longitude === undefined} onClick={() => onGetDirections(branch.id)}><i className="bi bi-sign-turn-right me-1" />Get directions</button><button type="button" className={`btn btn-sm rounded-pill ${branch.is_active ? 'btn-outline-danger' : 'btn-outline-success'}`} disabled={busy} onClick={() => onUpdate(branch, { is_active: !branch.is_active })}>{branch.is_active ? 'Deactivate' : 'Activate'}</button></div>
       </article></div>)}
     </div>}
   </section>;

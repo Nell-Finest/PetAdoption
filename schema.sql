@@ -8,6 +8,10 @@ CREATE TABLE branches (
     address VARCHAR(500) NOT NULL,
     phone VARCHAR(30) NOT NULL,
     email VARCHAR(150) NOT NULL,
+    latitude NUMERIC(10,8),
+    longitude NUMERIC(11,8),
+    map_address TEXT,
+    place_id VARCHAR(200),
     administrator_id INTEGER,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMP NOT NULL DEFAULT NOW(),
@@ -15,10 +19,16 @@ CREATE TABLE branches (
     CONSTRAINT branches_name_not_empty CHECK (BTRIM(name) <> ''),
     CONSTRAINT branches_address_not_empty CHECK (BTRIM(address) <> ''),
     CONSTRAINT branches_phone_not_empty CHECK (BTRIM(phone) <> ''),
-    CONSTRAINT branches_email_valid CHECK (email ~* '^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$')
+    CONSTRAINT branches_email_valid CHECK (email ~* '^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$'),
+    CONSTRAINT branches_latitude_valid CHECK (latitude IS NULL OR latitude BETWEEN -90 AND 90),
+    CONSTRAINT branches_longitude_valid CHECK (longitude IS NULL OR longitude BETWEEN -180 AND 180),
+    CONSTRAINT branches_location_pair CHECK ((latitude IS NULL) = (longitude IS NULL)),
+    CONSTRAINT branches_map_address_nonempty CHECK (map_address IS NULL OR BTRIM(map_address) <> '')
 );
 CREATE UNIQUE INDEX uq_branches_lower_name ON branches (LOWER(name));
 CREATE UNIQUE INDEX uq_branches_lower_email ON branches (LOWER(email));
+CREATE INDEX idx_branches_active_location ON branches(is_active)
+    WHERE latitude IS NOT NULL AND longitude IS NOT NULL;
 
 INSERT INTO branches (id, name, address, phone, email)
 VALUES (1, 'Main Branch', 'Address to be updated', '+10000000000', 'main-branch@petadopt.test');

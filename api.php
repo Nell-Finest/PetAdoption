@@ -146,6 +146,27 @@ function default_active_branch_id(): int {
     return (int)$branchId;
 }
 
+function branch_location_values(array $source): array {
+    $latitudeValue = $source['latitude'] ?? null;
+    $longitudeValue = $source['longitude'] ?? null;
+    if (!is_scalar($latitudeValue) || !is_scalar($longitudeValue) ||
+        !is_numeric($latitudeValue) || !is_numeric($longitudeValue)) {
+        respond(['error' => 'Choose a location on the map before saving the branch.'], 422);
+    }
+    $latitude = (float)$latitudeValue;
+    $longitude = (float)$longitudeValue;
+    if (!is_finite($latitude) || $latitude < -90 || $latitude > 90 ||
+        !is_finite($longitude) || $longitude < -180 || $longitude > 180) {
+        respond(['error' => 'The selected map coordinates are invalid.'], 422);
+    }
+    $mapAddress = required_text($source, 'map_address', 500, 'Selected map address');
+    $placeId = $source['place_id'] ?? '';
+    if (!is_string($placeId) || mb_strlen($placeId) > 200) {
+        respond(['error' => 'The selected map location reference is invalid.'], 422);
+    }
+    return [$latitude, $longitude, $mapAddress, $placeId === '' ? null : $placeId];
+}
+
 function assert_application_branch_access(array $user, int $applicationId): array {
     $stmt = db()->prepare('SELECT branch_id FROM adoption_applications WHERE id=?');
     $stmt->execute([$applicationId]);
@@ -2000,6 +2021,15 @@ switch ($action) {
                 $term = '%' . clean((string)$_GET['search']) . '%';
                 array_push($params, $term, $term, $term);
             }
+            if (isset($_GET['branch_id']) && $_GET['branch_id'] !== '') {
+                if (!is_string($_GET['branch_id'])) respond(['error' => 'Choose a valid branch.'], 422);
+                $branchId = valid_id($_GET['branch_id']);
+                $activeBranch = db()->prepare('SELECT 1 FROM branches WHERE id=? AND is_active=TRUE');
+                $activeBranch->execute([$branchId]);
+                if (!$activeBranch->fetchColumn()) respond(['error' => 'Choose an active branch.'], 422);
+                $where[] = 'p.branch_id=?';
+                $params[] = $branchId;
+            }
             if (isset($_GET['age'])) {
                 $age = clean((string)$_GET['age']);
                 if ($age === 'young') $where[] = 'p.age_months < 12';
@@ -2037,7 +2067,10 @@ switch ($action) {
                     'total_pages' => $totalPages,
                 ];
             }
-            $sql = 'SELECT p.*,b.name AS branch_name FROM pets p JOIN branches b ON b.id=p.branch_id';
+            $sql = 'SELECT p.*,b.name AS branch_name,b.address AS branch_address,b.phone AS branch_phone,
+                           b.latitude AS branch_latitude,b.longitude AS branch_longitude,
+                           b.map_address AS branch_map_address
+                    FROM pets p JOIN branches b ON b.id=p.branch_id';
             $sql .= ' WHERE ' . implode(' AND ', $where);
             $sql .= ' ORDER BY ' . $sortOptions[$sort];
             if ($pagination !== null) {
@@ -2272,7 +2305,9 @@ switch ($action) {
         if ($method === 'GET') {
             $user = require_login();
             $stmt = db()->prepare(
-                'SELECT p.*,b.name AS branch_name,b.is_active AS branch_is_active
+                'SELECT p.*,b.name AS branch_name,b.address AS branch_address,b.phone AS branch_phone,
+                        b.latitude AS branch_latitude,b.longitude AS branch_longitude,
+                        b.map_address AS branch_map_address,b.is_active AS branch_is_active
                  FROM pets p JOIN branches b ON b.id=p.branch_id
                  WHERE p.id=? AND p.deleted_at IS NULL'
             );
@@ -2681,7 +2716,9 @@ switch ($action) {
         $id = valid_id($_GET['id'] ?? $data['id'] ?? null);
         if ($method === 'GET') {
             $stmt = db()->prepare(
-                'SELECT p.*,b.name AS branch_name,b.is_active AS branch_is_active
+                'SELECT p.*,b.name AS branch_name,b.address AS branch_address,b.phone AS branch_phone,
+                        b.latitude AS branch_latitude,b.longitude AS branch_longitude,
+                        b.map_address AS branch_map_address,b.is_active AS branch_is_active
                  FROM pets p JOIN branches b ON b.id=p.branch_id
                  WHERE p.id=? AND p.deleted_at IS NULL'
             );
@@ -3590,7 +3627,8 @@ switch ($action) {
             $viewer = current_user();
             if (!$viewer || $viewer['role'] === 'adopter') {
                 $stmt = db()->query(
-                    'SELECT id,name,address,phone,email FROM branches WHERE is_active=TRUE ORDER BY name'
+                    'SELECT id,name,address,phone,email,latitude,longitude,map_address,place_id
+                     FROM branches WHERE is_active=TRUE ORDER BY name'
                 );
                 $branchRows = $stmt->fetchAll();
                 foreach ($branchRows as &$branch) {
@@ -3609,7 +3647,8 @@ switch ($action) {
             if (in_array($viewer['role'], ['branch_admin','staff','investigator'], true)) {
                 assert_branch_access($viewer, (int)$viewer['branch_id']);
                 $stmt = db()->prepare(
-                    'SELECT b.id,b.name,b.address,b.phone,b.email,b.is_active,b.created_at,
+                    'SELECT b.id,b.name,b.address,b.phone,b.email,b.latitude,b.longitude,b.map_address,b.place_id,
+                            b.is_active,b.created_at,
                             u.full_name AS administrator_name,
                             (SELECT COUNT(*) FROM pets p WHERE p.branch_id=b.id AND p.deleted_at IS NULL)::int AS pet_count,
                             (SELECT COUNT(*) FROM adoption_applications a WHERE a.branch_id=b.id)::int AS application_count,
@@ -3620,7 +3659,8 @@ switch ($action) {
             } else {
                 require_role('admin');
                 $stmt = db()->query(
-                    'SELECT b.id,b.name,b.address,b.phone,b.email,b.administrator_id,b.is_active,b.created_at,
+                    'SELECT b.id,b.name,b.address,b.phone,b.email,b.latitude,b.longitude,b.map_address,b.place_id,
+                            b.administrator_id,b.is_active,b.created_at,
                             u.full_name AS administrator_name,
                             (SELECT COUNT(*) FROM pets p WHERE p.branch_id=b.id AND p.deleted_at IS NULL)::int AS pet_count,
                             (SELECT COUNT(*) FROM adoption_applications a WHERE a.branch_id=b.id)::int AS application_count,
@@ -3654,12 +3694,14 @@ switch ($action) {
         if (strlen($email) > 150 || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
             respond(['error' => 'Enter a valid branch email address.'], 422);
         }
+        [$latitude, $longitude, $mapAddress, $placeId] = branch_location_values($data);
         if ($method === 'POST') {
             $stmt = db()->prepare(
-                'INSERT INTO branches (name,address,phone,email) VALUES (?,?,?,?) RETURNING id'
+                'INSERT INTO branches (name,address,phone,email,latitude,longitude,map_address,place_id)
+                 VALUES (?,?,?,?,?,?,?,?) RETURNING id'
             );
             try {
-                $stmt->execute([$name, $address, $phone, $email]);
+                $stmt->execute([$name, $address, $phone, $email, $latitude, $longitude, $mapAddress, $placeId]);
             } catch (PDOException $e) {
                 if ($e->getCode() === '23505') respond(['error' => 'A branch with that name or email already exists.'], 409);
                 throw $e;
@@ -3699,9 +3741,10 @@ switch ($action) {
                 }
             }
             $stmt = $pdo->prepare(
-                'UPDATE branches SET name=?,address=?,phone=?,email=?,administrator_id=?,is_active=?,updated_at=NOW() WHERE id=?'
+                'UPDATE branches SET name=?,address=?,phone=?,email=?,latitude=?,longitude=?,map_address=?,place_id=?,
+                 administrator_id=?,is_active=?,updated_at=NOW() WHERE id=?'
             );
-            $stmt->execute([$name, $address, $phone, $email, $administratorId,
+            $stmt->execute([$name, $address, $phone, $email, $latitude, $longitude, $mapAddress, $placeId, $administratorId,
                 $isActive ? 'true' : 'false', $id]);
             if (!$stmt->rowCount()) {
                 $pdo->rollBack();

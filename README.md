@@ -13,6 +13,7 @@ PetAdoption/
 ├── schema.sql              # PostgreSQL tables, keys, constraints, and indexes
 ├── migration_multi_branch_management.sql # Additive branch migration for existing databases
 ├── migration_investigator_role.sql # Additive Investigator role migration
+├── migration_branch_map_location.sql # Additive branch coordinates migration
 ├── seed.php                # Demo accounts and sample pets
 ├── uploads/pets/           # Uploaded pet photos
 ├── src/
@@ -49,9 +50,12 @@ PetAdoption/
    psql -U postgres -d pet_adoption -f C:\xampp\htdocs\PetAdoption\migration_analytics_indexes.sql
    psql -U postgres -d pet_adoption -f C:\xampp\htdocs\PetAdoption\migration_multi_branch_management.sql
    psql -U postgres -d pet_adoption -f C:\xampp\htdocs\PetAdoption\migration_investigator_role.sql
+   psql -U postgres -d pet_adoption -f C:\xampp\htdocs\PetAdoption\migration_branch_map_location.sql
    ```
 
-   Apply the multi-branch migration after the existing migrations above, then apply the Investigator migration. The branch migration creates a default **Main Branch**, backfills existing pets and branch-scoped records without deleting data, adds foreign keys and indexes, and introduces the `branch_admin` role. The Investigator migration safely extends the role constraint and enforces branch assignment for staff-equivalent roles. Existing `admin` accounts remain Super Admins. Super Admins can add/edit/deactivate branches and assign staff, investigators, or a branch administrator from the app; branch administrators, staff, and investigators are restricted to their active assigned branch by the API. Deactivated branches retain their records but are not available for public browsing or new assignments.
+   Apply the multi-branch migration after the existing migrations above, then apply the Investigator and branch-location migrations. The branch migration creates a default **Main Branch**, backfills existing pets and branch-scoped records without deleting data, adds foreign keys and indexes, and introduces the `branch_admin` role. The location migration adds optional coordinates to existing branches without inventing locations; set each branch's actual location in Branch management. Existing `admin` accounts remain Super Admins. Super Admins can add/edit/deactivate branches and assign staff, investigators, or a branch administrator from the app; branch administrators, staff, and investigators are restricted to their active assigned branch by the API. Deactivated branches retain their records but are not available for public browsing or new assignments.
+
+   Branch location selection and in-app branch directions use Leaflet with OpenStreetMap tiles, Photon for address search/reverse lookup, and the OpenStreetMap routing service (OSRM) for driving and walking routes; no API key is required. Directions stay on the internal `/branch-directions/{branch_id}` page and include the route line, distance, estimated time, and available turn-by-turn steps. The browser needs network access to those services. Map, geocoding, and routing results are shown in the app; the selected starting location is not saved to an account. Static hosts must serve the SPA entry point for `/branch-directions/{branch_id}` paths. Existing branches remain without coordinates until an administrator selects and saves their real location.
 
 3. Edit `config.php` or set the corresponding `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASS` environment variables to match your PostgreSQL credentials. The frontend origin defaults to `http://localhost:5173`.
 4. In XAMPP's active `php.ini`, enable the PostgreSQL PDO extension (`extension=pdo_pgsql`) and restart Apache. Set `upload_max_filesize=2M` and `post_max_size=24M` to support the maximum allowed pet photos and response documents in one submission. The PHP command-line runtime used for seeding must also have `pdo_pgsql` enabled.
