@@ -1516,7 +1516,7 @@ function send_email_verification(string $email, string $name, string $code, stri
     $settings = $config['mail'];
     if ($settings['host'] === '' || !filter_var($settings['from_address'], FILTER_VALIDATE_EMAIL) ||
         !in_array($settings['encryption'], ['tls','ssl','none'], true) ||
-        ($settings['username'] !== '' && $settings['password'] === '')) {
+        (($settings['username'] === '') !== ($settings['password'] === ''))) {
         error_log(sprintf('[%s] Verification email delivery is not configured.', $requestId));
         return false;
     }
@@ -1563,7 +1563,11 @@ function send_email_verification(string $email, string $name, string $code, stri
         return true;
     } catch (\PHPMailer\PHPMailer\Exception $e) {
         if (ob_get_level() > 0) ob_end_clean();
-        error_log(sprintf('[%s] Verification email delivery failed.', $requestId));
+        error_log(sprintf(
+            '[%s] Verification email delivery failed: %s',
+            $requestId,
+            $e->getMessage()
+        ));
         return false;
     }
 }
@@ -1623,7 +1627,7 @@ switch ($action) {
             $code = issue_email_verification($pdo, $id, $email, 'registration', $ipHash);
             if (!send_email_verification($email, $name, $code)) {
                 $pdo->rollBack();
-                respond(['error' => 'We could not send the verification email. Please try again later.'], 503);
+                respond(['error' => 'Email verification delivery is not configured. Please contact the system administrator.'], 503);
             }
             log_activity($id, 'REGISTER', 'Verification email sent');
             $pdo->commit();
@@ -1706,7 +1710,7 @@ switch ($action) {
         $code = issue_email_verification($pdo, (int)$account['id'], $email, 'email_change', $ipHash);
         if (!send_email_verification($email, $account['full_name'], $code, 'email_change')) {
             $pdo->rollBack();
-            respond(['error' => 'We could not send the verification email. Please try again later.'], 503);
+            respond(['error' => 'Email verification delivery is not configured. Please contact the system administrator.'], 503);
         }
         log_activity((int)$account['id'], 'EMAIL_CHANGE_REQUESTED');
         $pdo->commit();
@@ -1909,7 +1913,7 @@ switch ($action) {
         $code = issue_email_verification($pdo, (int)$user['id'], $email, $purpose, $ipHash);
         if (!send_email_verification($email, $user['full_name'], $code, $purpose)) {
             $pdo->rollBack();
-            respond(['error' => 'We could not send the verification email. Please try again later.'], 503);
+            respond(['error' => 'Email verification delivery is not configured. Please contact the system administrator.'], 503);
         }
         $pdo->commit();
         respond([

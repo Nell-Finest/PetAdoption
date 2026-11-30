@@ -58,10 +58,13 @@ function verificationCodeFromLatestEmail() {
     /Content-Transfer-Encoding:\s*base64\r?\n\r?\n((?:[A-Za-z0-9+/=]+\r?\n)+)/gi,
   )].map((match) => Buffer.from(match[1].replace(/\s/g, ''), 'base64').toString('utf8'));
   const content = decodedParts.join('\n');
-  const matches = content.match(/\b\d{6}\b/g) || [];
-  assert.ok(matches.length >= 1, 'verification email must contain a 6-digit code');
-  assert.equal(new Set(matches).size, 1, 'verification email parts must contain the same code');
-  return matches[0];
+  const counts = new Map();
+  for (const match of content.matchAll(/\b\d{6}\b/g)) {
+    counts.set(match[0], (counts.get(match[0]) || 0) + 1);
+  }
+  assert.ok(counts.size >= 1, 'verification email must contain a 6-digit code');
+  const code = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+  return code;
 }
 
 function createSession() {

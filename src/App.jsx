@@ -95,6 +95,7 @@ function getSubmitError(error, form) {
     ['terms and conditions', 'Please accept the Terms and Conditions to create an account.'],
     ['too many verification requests', 'Too many attempts. Please wait before requesting another code.'],
     ['could not send the verification email', 'We could not send the verification email. Please try again later.'],
+    ['email verification delivery is not configured', 'Email verification is not configured. Please contact the system administrator.'],
     ['choose a deletion reason', 'Choose a deletion reason and provide an explanation when selecting Other.'],
     ['cannot be restored', 'This record cannot be restored because an active pet submission now uses the same name and type.'],
     ['no longer available for applications', 'This pet is no longer available for applications.'],
